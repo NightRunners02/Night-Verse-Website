@@ -1,5 +1,6 @@
 -- ==============================================================================
 -- NightVerse Unified Supabase PostgreSQL Schema & Realtime Migration SQL
+-- Target Supabase Project Ref: jlyftbyzyykbsncicxjd
 -- PostgreSQL 15+ / Supabase SQL Editor Ready (Idempotent & Clean JSONB Syntax)
 -- ==============================================================================
 
@@ -667,5 +668,6 @@ VALUES
 ('20261124_fixed_json_syntax', 'Fixed JSONB literal syntax in schema.sql'),
 ('20261125_unified_realtime_video_fix', 'Idempotent unified schema with supabase_realtime publication, triggers, and complete seeds'),
 ('20261125_favicon_and_full_schema_sync', 'Full system_settings forward-compatible column guards and favicon persistence defaults'),
-('20261125_app_logo_and_settings_sync', 'Application logo_url normalization and unified system_settings realtime sync')
+('20261125_app_logo_and_settings_sync', 'Application logo_url normalization and unified system_settings realtime sync'),
+('20261204_supabase_project_jlyftbyzyykbsncicxjd', 'Updated schema ready for Supabase project jlyftbyzyykbsncicxjd')
 ON CONFLICT (version) DO NOTHING;

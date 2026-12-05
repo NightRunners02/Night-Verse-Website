@@ -1,9 +1,9 @@
 // NightVerse Supabase REST API Integration Layer
 // Connects directly to Supabase PostgREST (/rest/v1/) with zero external SDK overhead
 
-const DEFAULT_SUPABASE_URL = "https://mzxwpbvtxxlmapvjkxlc.supabase.co";
+const DEFAULT_SUPABASE_URL = "https://jlyftbyzyykbsncicxjd.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im16eHdwYnZ0eHhsbWFwdmpreGxjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU1MzMxNjksImV4cCI6MjExMTEwOTE2OX0.xD_R-TbfedhoWerX3m6nzaMvo128mH9rCGweCF42Ob0";
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpseWZ0Ynl6eXlrYnNuY2ljeGpkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NDg4NTQsImV4cCI6MjExMjAyNDg1NH0.me-8QWrsefeLVwLlU_3fsbfjfaPcMOZ2l7Q70SAuTLQ";
 
 const rawEnv = ((import.meta as any)?.env || {}) as Record<string, string | undefined>;
 
