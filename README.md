@@ -4,7 +4,7 @@
 
 ### Platform Sosial & Kreator Digital Berbasis Cloud Firestore
 
-*Jelajahi Malam, Temukan Inspirasi — ekosistem kreator modern untuk berbagi foto, video multi-embed, blog, dan analitik tag secara real-time.*
+*Jelajahi Malam, Temukan Inspirasi - ekosistem kreator modern untuk berbagi foto, video multi-embed, blog, dan analitik tag secara real-time.*
 
 <p>
   <img src="https://img.shields.io/badge/React-19.0-20232a?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React 19" />
