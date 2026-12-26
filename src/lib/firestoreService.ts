@@ -400,24 +400,33 @@ const MAPPERS: Record<string, Mapper> = {
       const videoUrls = Array.isArray(v.videoUrls)
         ? v.videoUrls.filter(Boolean).slice(0, 20)
         : [];
+      const rawThumb = String(v.thumbnailUrl || "");
+      const safeThumb = rawThumb.length <= 380000 ? rawThumb : "";
+      const safeUrl = String(v.url || "");
+      const safeMediaUrls =
+        videoUrls.length > 0
+          ? videoUrls.filter((u: string) => !u.startsWith("data:") || u.length <= 200000)
+          : safeUrl && (!safeUrl.startsWith("data:") || safeUrl.length <= 200000)
+          ? [safeUrl]
+          : [];
       return {
         id: safeDocId(v.id),
         userId: String(v.userId || ""),
-        authorName: String(v.authorName || "Creator"),
-        authorAvatar: String(v.authorAvatar || ""),
-        title: String(v.title || "Untitled Video"),
+        authorName: String(v.authorName || "Creator").slice(0, 120),
+        authorAvatar: String(v.authorAvatar || "").slice(0, 190000),
+        title: String(v.title || "Untitled Video").slice(0, 300),
         slug: v.slug || slugify(v.title || v.id),
-        description: String(v.description || ""),
-        content: String(v.content || ""),
+        description: String(v.description || "").slice(0, 5000),
+        content: String(v.content || "").slice(0, 100000),
         sourceType: String(v.sourceType || "URL"),
-        url: String(v.url || ""),
+        url: safeUrl,
         videoUrls,
-        mediaUrls: videoUrls.length > 0 ? videoUrls : v.url ? [String(v.url)] : [],
+        mediaUrls: safeMediaUrls,
         renditions: Array.isArray(v.renditions)
           ? sanitizeForFirestore(v.renditions.slice(0, 12))
           : [],
-        thumbnail: String(v.thumbnailUrl || ""),
-        thumbnailUrl: String(v.thumbnailUrl || ""),
+        thumbnail: safeThumb.startsWith("data:") ? "" : safeThumb,
+        thumbnailUrl: safeThumb,
         duration: Number(v.duration || 0),
         resolution: String(v.resolution || "1080p"),
         aspectRatio: String(v.aspectRatio || "16:9"),
@@ -1651,6 +1660,9 @@ async function syncKeyToFirestoreNow(
         ) {
           continue;
         }
+        if (mapper.contentType && !entry.payload.userId) {
+          entry.payload.userId = uid;
+        }
         if (
           mapper.contentType &&
           !isStaff &&
@@ -1724,7 +1736,12 @@ async function syncKeyToFirestoreNow(
         try {
           await batch.commit();
         } catch (err: any) {
-          handleFirestoreError(err, OperationType.WRITE, mapper.collection);
+          const firstId = chunk[0]?.id;
+          handleFirestoreError(
+            err,
+            OperationType.WRITE,
+            firstId ? `${mapper.collection}/${firstId}` : mapper.collection
+          );
           return { ok: false, error: err?.message || `Gagal menyimpan ke ${mapper.collection}` };
         }
       }

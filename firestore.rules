@@ -82,17 +82,17 @@ service cloud.firestore {
     function isValidContentCreate(data, contentKey) {
       return isStr(data.id, 1, 128) &&
         isStr(data.userId, 1, 128) &&
-        data.userId == request.auth.uid &&
+        (data.userId == request.auth.uid || isAdmin()) &&
         isStr(data.title, 1, 300) &&
         data.visibility in ['public', 'private'] &&
         data.engagement in ['open', 'muted'] &&
         isValidStatus(data.approvalStatus) &&
         isOptStr(data, 'description', 5000) &&
         isOptStr(data, 'content', 100000) &&
-        isOptStr(data, 'thumbnail', 100000) &&
-        isOptStr(data, 'thumbnailUrl', 100000) &&
+        isOptStr(data, 'thumbnail', 400000) &&
+        isOptStr(data, 'thumbnailUrl', 400000) &&
         isOptStr(data, 'authorName', 120) &&
-        isOptStr(data, 'authorAvatar', 50000) &&
+        isOptStr(data, 'authorAvatar', 200000) &&
         isOptList(data, 'tags', 30) &&
         isOptList(data, 'mediaUrls', 25) &&
         isOptList(data, 'videoUrls', 20) &&
@@ -122,6 +122,9 @@ service cloud.firestore {
         isValidStatus(data.approvalStatus) &&
         isOptStr(data, 'description', 5000) &&
         isOptStr(data, 'content', 100000) &&
+        isOptStr(data, 'thumbnail', 400000) &&
+        isOptStr(data, 'thumbnailUrl', 400000) &&
+        isOptStr(data, 'authorAvatar', 200000) &&
         isOptList(data, 'tags', 30) &&
         isOptList(data, 'videoUrls', 20) &&
         isOptList(data, 'mediaUrls', 25) &&
