@@ -12,7 +12,7 @@ import { motion, AnimatePresence } from "motion/react";
 import { useAppState } from "../context/AppState.js";
 import { DeleteConfirmationModal } from "./DeleteConfirmationModal.js";
 import { db } from "../lib/db.js";
-import { STORAGE_KEYS } from "../lib/supabaseSync.js";
+import { STORAGE_KEYS } from "../lib/firestoreService.js";
 
 // Defined sources categories
 const sourcesCategories = [

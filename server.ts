@@ -3,9 +3,88 @@ import path from "path";
 import fs from "fs";
 import { execFile } from "child_process";
 import { createServer as createViteServer } from "vite";
+import { initializeApp, getApp, getApps, type App as FirebaseAdminApp } from "firebase-admin/app";
+import { getAuth, type Auth as FirebaseAdminAuth, type DecodedIdToken } from "firebase-admin/auth";
 
 const PORT = 3000;
 const isProd = process.env.NODE_ENV === "production";
+
+// =============================================================================
+// Firebase Auth ID Token Verifier (Project ID only — no Service Account JSON)
+// - Role authorization remains strictly in Cloud Firestore `users/{uid}.role`
+//   (zero Firebase Custom Claims, zero Custom Tokens).
+// =============================================================================
+let adminApp: FirebaseAdminApp | null = null;
+let adminAuth: FirebaseAdminAuth | null = null;
+
+function readAppletFirebaseConfig(): { projectId?: string; firestoreDatabaseId?: string } {
+  try {
+    const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(configPath)) {
+      return JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    }
+  } catch {
+    // Non-fatal
+  }
+  return {};
+}
+
+function initFirebaseServer(): void {
+  const appletCfg = readAppletFirebaseConfig();
+  const projectId = process.env.VITE_FIREBASE_PROJECT_ID || appletCfg.projectId;
+
+  if (!projectId) {
+    console.warn("[Firebase Auth] projectId belum tersedia; verifikasi ID token nonaktif.");
+    return;
+  }
+
+  try {
+    adminApp = getApps().length > 0 ? getApp() : initializeApp({ projectId });
+    adminAuth = getAuth(adminApp);
+    console.log(`[Firebase Auth] ID token verifier ready for ${projectId}.`);
+  } catch (err: any) {
+    console.error("[Firebase Auth] Gagal inisialisasi verifier:", err?.message || err);
+  }
+}
+
+initFirebaseServer();
+
+interface AuthedRequest extends express.Request {
+  firebaseUser?: DecodedIdToken;
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return null;
+  const token = header.slice("Bearer ".length).trim();
+  return token.length > 0 ? token : null;
+}
+
+async function requireFirebaseAuth(
+  req: AuthedRequest,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  if (!adminAuth) {
+    return res.status(503).json({
+      error: "Verifikasi Firebase Auth belum tersedia di server.",
+    });
+  }
+  const token = extractBearerToken(req);
+  if (!token) {
+    return res.status(401).json({ error: "Unauthorized: Missing Firebase Bearer ID token." });
+  }
+  try {
+    // verifyIdToken(token) without checkRevoked requires no IAM / works on Starter Tier
+    const decoded = await adminAuth.verifyIdToken(token);
+    req.firebaseUser = decoded;
+    next();
+  } catch {
+    return res.status(401).json({
+      error: "Unauthorized: Token Firebase tidak valid atau telah kedaluwarsa.",
+    });
+  }
+}
 
 // Directory for persistent uploads / favicon
 const PUBLIC_DIR = path.resolve(process.cwd(), "public");
@@ -167,16 +246,9 @@ async function startServer() {
     }
   });
 
-  // 3. POST /api/settings/favicon - Upload & save new favicon (Super Admin only, validates .ico/.png/.svg and max 2MB)
-  app.post("/api/settings/favicon", (req, res) => {
-    const { userRole, fileBase64, fileName, mimeType } = req.body;
-
-    // Access control: Only Super Admin can change favicon
-    if (userRole !== "SUPER_ADMIN") {
-      return res.status(403).json({
-        error: "Forbidden: Only Super Administrator can update the website favicon.",
-      });
-    }
+  // 3. POST /api/settings/favicon - Upload & save new favicon (authenticated; Firestore rules guard site_settings/global)
+  app.post("/api/settings/favicon", requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const { fileBase64, fileName, mimeType } = req.body;
 
     if (!fileBase64 || !fileName || typeof fileBase64 !== "string" || typeof fileName !== "string") {
       return res.status(400).json({ error: "Missing fileBase64 or fileName." });
@@ -289,15 +361,8 @@ async function startServer() {
     }
   });
 
-  // 4. POST /api/settings/favicon/reset - Reset favicon to default NightVerse (Super Admin only)
-  app.post("/api/settings/favicon/reset", (req, res) => {
-    const { userRole } = req.body;
-
-    if (userRole !== "SUPER_ADMIN") {
-      return res.status(403).json({
-        error: "Forbidden: Only Super Administrator can reset the website favicon.",
-      });
-    }
+  // 4. POST /api/settings/favicon/reset - Reset favicon to default NightVerse (authenticated)
+  app.post("/api/settings/favicon/reset", requireFirebaseAuth, (req: AuthedRequest, res) => {
 
     try {
       const meta = getStoredFaviconMeta();
@@ -377,15 +442,9 @@ async function startServer() {
     }
   });
 
-  // 3. POST /api/settings/logo - Upload & save application logo (Admin & Super Admin)
-  app.post("/api/settings/logo", (req, res) => {
-    const { userRole, fileBase64, fileName, mimeType } = req.body;
-
-    if (userRole !== "SUPER_ADMIN" && userRole !== "ADMIN") {
-      return res.status(403).json({
-        error: "Forbidden: Only Administrator or Super Administrator can update the application logo.",
-      });
-    }
+  // 3. POST /api/settings/logo - Upload & save application logo (authenticated)
+  app.post("/api/settings/logo", requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const { fileBase64, fileName, mimeType } = req.body;
 
     if (!fileBase64 || !fileName || typeof fileBase64 !== "string" || typeof fileName !== "string") {
       return res.status(400).json({ error: "Missing fileBase64 or fileName." });
@@ -495,14 +554,8 @@ async function startServer() {
     }
   });
 
-  // 4. POST /api/settings/logo/reset - Clear stored custom application logo
-  app.post("/api/settings/logo/reset", (req, res) => {
-    const { userRole } = req.body;
-    if (userRole !== "SUPER_ADMIN" && userRole !== "ADMIN") {
-      return res.status(403).json({
-        error: "Forbidden: Only Administrator or Super Administrator can reset the application logo.",
-      });
-    }
+  // 4. POST /api/settings/logo/reset - Clear stored custom application logo (authenticated)
+  app.post("/api/settings/logo/reset", requireFirebaseAuth, (req: AuthedRequest, res) => {
 
     try {
       const meta = getStoredLogoMeta();
@@ -537,7 +590,12 @@ async function startServer() {
 
   // Minimal API health check
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", persistence: "supabase-sql", mediaApproval: serverMediaApproval });
+    res.json({
+      status: "ok",
+      persistence: "firebase-firestore",
+      roleManagement: "firestore-users-collection",
+      mediaApproval: serverMediaApproval,
+    });
   });
 
   // GET /api/settings/approval
@@ -545,14 +603,9 @@ async function startServer() {
     res.json({ mediaApproval: serverMediaApproval });
   });
 
-  // POST /api/settings/approval - Only Super Admin can change media approval settings
-  app.post("/api/settings/approval", (req, res) => {
-    const { userRole, mediaApproval } = req.body;
-    if (userRole !== "SUPER_ADMIN") {
-      return res.status(403).json({ 
-        error: "Forbidden: Only Super Admin can modify Media Approval settings." 
-      });
-    }
+  // POST /api/settings/approval - Authenticated mirror (authoritative toggle lives in Firestore site_settings/global)
+  app.post("/api/settings/approval", requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const { mediaApproval } = req.body;
 
     if (!mediaApproval || typeof mediaApproval !== "object") {
       return res.status(400).json({ error: "Invalid mediaApproval object." });
@@ -568,10 +621,10 @@ async function startServer() {
     res.json({ success: true, mediaApproval: serverMediaApproval });
   });
 
-  // POST /api/content/validate-publish - Backend validation to prevent user bypass
-  app.post("/api/content/validate-publish", (req, res) => {
-    const { type, userRole, isDraft } = req.body;
-    
+  // POST /api/content/validate-publish - Evaluates approval policy (Firestore Security Rules enforce final status)
+  app.post("/api/content/validate-publish", async (req, res) => {
+    const { type, isDraft } = req.body;
+
     if (isDraft) {
       return res.json({ status: "DRAFT", reason: "Work saved as draft" });
     }
@@ -580,30 +633,18 @@ async function startServer() {
       return res.status(400).json({ error: "Invalid content type. Must be photo, video, or blog." });
     }
 
-    // Super Admin & Admin creations can publish directly
-    if (userRole === "SUPER_ADMIN" || userRole === "ADMIN") {
-      return res.json({ 
-        status: "APPROVED", 
-        isAutoApproved: true, 
-        message: "Administrator authorization: Published directly" 
-      });
-    }
-
-    // Evaluate against backend authoritative toggle:
-    // ON (true) -> Automatic Publishing Enabled -> status: "APPROVED"
-    // OFF (false) -> Manual Approval Required -> status: "PENDING"
     const isAutoPublish = serverMediaApproval[type as "photo" | "video" | "blog"];
     if (isAutoPublish) {
-      return res.json({ 
-        status: "APPROVED", 
-        isAutoApproved: true, 
-        message: "Automatic Publishing Enabled: Published directly to live feed" 
+      return res.json({
+        status: "APPROVED",
+        isAutoApproved: true,
+        message: "Automatic Publishing Enabled: Published directly to live feed",
       });
     } else {
-      return res.json({ 
-        status: "PENDING", 
-        isAutoApproved: false, 
-        message: "Manual Approval Required: Routed to Super Admin Approval Queue" 
+      return res.json({
+        status: "PENDING",
+        isAutoApproved: false,
+        message: "Manual Approval Required: Routed to Super Admin Approval Queue",
       });
     }
   });
@@ -750,7 +791,7 @@ async function startServer() {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running at http://localhost:${PORT}`);
     console.log(`Mode: ${isProd ? "production" : "development"}`);
-    console.log(`Persistence: Supabase SQL`);
+    console.log(`Persistence: Firebase Firestore`);
   });
 }
 

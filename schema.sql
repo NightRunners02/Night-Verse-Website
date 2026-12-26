@@ -1,4 +1,9 @@
 -- ==============================================================================
+-- [ARCHIVED — TIDAK DIGUNAKAN SECARA AKTIF]
+-- NightVerse telah bermigrasi sepenuhnya ke Firebase Firestore.
+-- Lihat /firestore-schema.md, /firebase-blueprint.json, dan /firestore.rules.
+-- File SQL ini disimpan hanya sebagai dokumentasi referensi migrasi lama.
+-- ==============================================================================
 -- NightVerse Unified Supabase PostgreSQL Schema & Realtime Migration SQL
 -- Target Supabase Project Ref: jlyftbyzyykbsncicxjd
 -- PostgreSQL 15+ / Supabase SQL Editor Ready (Idempotent & Clean JSONB Syntax)

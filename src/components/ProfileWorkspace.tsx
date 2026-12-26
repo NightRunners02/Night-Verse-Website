@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { useAppState } from "../context/AppState.js";
 import { db } from "../lib/db.js";
-import { STORAGE_KEYS } from "../lib/supabaseSync.js";
+import { STORAGE_KEYS } from "../lib/firestoreService.js";
 import { compressImageFile } from "../lib/imageUtils.js";
 import { motion } from "motion/react";
 import { RoleBadge } from "./RoleBadge.js";
@@ -252,7 +252,7 @@ export const ProfileWorkspace: React.FC<{ onCancel?: () => void }> = ({ onCancel
         STORAGE_KEYS.VIDEOS
       ]);
       if (!syncRes.ok) {
-        triggerToast("Gagal Menyimpan ke Database", syncRes.error || "Perubahan profil gagal disimpan ke Supabase SQL.", "error");
+        triggerToast("Gagal Menyimpan ke Database", syncRes.error || "Perubahan profil gagal disimpan ke Firebase Firestore.", "error");
         setIsCommiting(false);
         return;
       }

@@ -3,8 +3,22 @@ import {
   User, Blog, Photo, Video, Tag, Notification, Comment, SystemSettings, ToastAlert, Role, ContentStatus, SourceType 
 } from "../types.js";
 import { db, initDB, refreshDB } from "../lib/db.js";
-import { subscribeToSupabaseRealtime, isSupabaseConfigured } from "../lib/supabase.js";
-import { STORAGE_KEYS } from "../lib/supabaseSync.js";
+import { isFirebaseConfigured, testConnection, auth } from "../lib/firebase.js";
+import {
+  subscribeToAuthState,
+  syncFirebaseUserProfile,
+  subscribeToCurrentUserDoc,
+  signOutFirebase,
+  signInWithGoogle,
+  getCurrentIdToken,
+  isRoleAdmin,
+  isRoleSuperAdmin,
+} from "../lib/firebaseAuth.js";
+import {
+  STORAGE_KEYS,
+  subscribeToFirestoreRealtime,
+  setFirestoreRoleHint,
+} from "../lib/firestoreService.js";
 import { updateBrowserFavicon, validateFaviconFile, DEFAULT_FAVICON_URL } from "../lib/favicon.js";
 import { validateLogoFile, validateLogoUrl, prepareLogoUploadDataUrl, MAX_INLINE_LOGO_DATA_URI_CHARS } from "../lib/logo.js";
 
@@ -17,7 +31,11 @@ interface AppContextType {
   user: User | null;
   token: string | null;
   login: (userData: any, sessionToken: string) => void;
-  logout: () => void;
+  googleLogin: () => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void> | void;
+  authReady: boolean;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
   updateLocalProfile: (updatedProfile: any, updatedUsername?: string) => void;
   setActiveBadge: (badgeId: string | null) => Promise<void>;
   activePath: string; 
@@ -72,11 +90,11 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [dbLoaded, setDbLoaded] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(() => {
-    try { return sessionStorage.getItem("nv_token"); } catch { return null; }
-  });
+  const [token, setToken] = useState<string | null>(null);
+  const [firestoreRole, setFirestoreRole] = useState<Role>("USER");
   const [activePath, setActivePath] = useState<string>("landing");
   const [activeTab, setActiveTab] = useState<string>("explore");
   const [targetUserId, setTargetUserId] = useState<string | null>(null);
@@ -119,19 +137,38 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     },
   });
 
-  // Database Initialization Logic
+  // Firebase Auth & Firestore Database Initialization Logic
   useEffect(() => {
-    const startDB = async () => {
-      try {
-        await initDB();
-      } catch (err) {
-        console.error("NightVerse Storage Init Error:", err);
-      } finally {
-        setDbLoaded(true);
+    let active = true;
+    let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribeRealtime: (() => void) | null = null;
+    let unsubscribeUserDoc: (() => void) | null = null;
+
+    const attachRealtime = (uid: string | null, role: Role | null) => {
+      if (unsubscribeRealtime) {
+        unsubscribeRealtime();
+        unsubscribeRealtime = null;
       }
-      
+      unsubscribeRealtime = subscribeToFirestoreRealtime(
+        () => {
+          if (realtimeDebounce) clearTimeout(realtimeDebounce);
+          realtimeDebounce = setTimeout(() => {
+            refreshDB({ uid, role }).catch(() => undefined);
+          }, 400);
+        },
+        { uid, role }
+      );
+    };
+
+    const detachUserDoc = () => {
+      if (unsubscribeUserDoc) {
+        unsubscribeUserDoc();
+        unsubscribeUserDoc = null;
+      }
+    };
+
+    const syncFaviconMetadata = async () => {
       try {
-        // Post-init Sync
         const initialSettings = db.settings.get();
         if (initialSettings) {
           setSystemSettings(initialSettings);
@@ -139,91 +176,161 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             updateBrowserFavicon(initialSettings.faviconUrl, initialSettings.faviconUpdatedAt);
           }
         }
-
-        // Check backend for stored custom favicon if available
-        try {
-          const favRes = await fetch("/api/settings/favicon");
-          if (favRes.ok) {
-            const favData = await favRes.json();
-            if (favData.isCustom && initialSettings && favData.updatedAt > (initialSettings.faviconUpdatedAt || 0)) {
-              db.settings.save({
-                faviconUrl: favData.faviconUrl,
-                faviconUpdatedAt: favData.updatedAt,
-              });
-              const updated = db.settings.get();
-              if (updated) {
-                setSystemSettings(updated);
-                updateBrowserFavicon(updated.faviconUrl, updated.faviconUpdatedAt);
-              }
-              db.syncNow([STORAGE_KEYS.SYSTEM_SETTINGS]).catch(() => undefined);
+        const favRes = await fetch("/api/settings/favicon");
+        if (favRes.ok) {
+          const favData = await favRes.json();
+          if (
+            favData.isCustom &&
+            initialSettings &&
+            favData.updatedAt > (initialSettings.faviconUpdatedAt || 0)
+          ) {
+            db.settings.save({
+              faviconUrl: favData.faviconUrl,
+              faviconUpdatedAt: favData.updatedAt,
+            });
+            const updated = db.settings.get();
+            if (updated) {
+              setSystemSettings(updated);
+              updateBrowserFavicon(updated.faviconUrl, updated.faviconUpdatedAt);
             }
-          }
-        } catch {
-          // Continue with local storage if server unreachable
-        }
-        
-        const storedToken = sessionStorage.getItem("nv_token");
-        if (storedToken) {
-          const foundUser = db.users.getById(storedToken);
-          if (foundUser) {
-            setUser(foundUser);
-            setToken(storedToken);
-            setActivePath("dashboard");
-          } else {
-            sessionStorage.removeItem("nv_token");
-            setToken(null);
-            setUser(null);
-            setActivePath("landing");
+            db.syncNow([STORAGE_KEYS.SYSTEM_SETTINGS]).catch(() => undefined);
           }
         }
-      } catch (err) {
-        console.error("NightVerse Session Sync Error:", err);
+      } catch {
+        // Non-blocking if backend favicon route unreachable
       }
     };
-    startDB();
+
+    testConnection().catch(() => undefined);
+
+    const unsubscribeAuth = subscribeToAuthState(async (fbUser) => {
+      detachUserDoc();
+      try {
+        if (fbUser) {
+          const { user: syncedUser } = await syncFirebaseUserProfile(fbUser);
+          if (!active) return;
+
+          if (syncedUser.isSuspended) {
+            await signOutFirebase();
+            setUser(null);
+            setToken(null);
+            setFirestoreRole("USER");
+            setFirestoreRoleHint("USER");
+            await initDB({ uid: null, role: "USER" });
+            attachRealtime(null, "USER");
+          } else {
+            let currentRole: Role = syncedUser.role;
+            setFirestoreRole(currentRole);
+            setFirestoreRoleHint(currentRole);
+            await initDB({ uid: syncedUser.id, role: currentRole });
+            if (!active) return;
+            const latest = db.users.getById(syncedUser.id) || syncedUser;
+            setUser({ ...latest, role: currentRole });
+            setToken(syncedUser.id);
+            attachRealtime(syncedUser.id, currentRole);
+
+            // Real-time role & suspension listener directly from Firestore users/{uid}
+            unsubscribeUserDoc = subscribeToCurrentUserDoc(syncedUser.id, async (docState) => {
+              if (!active) return;
+              if (docState.isSuspended) {
+                await signOutFirebase();
+                setUser(null);
+                setToken(null);
+                setFirestoreRole("USER");
+                setFirestoreRoleHint("USER");
+                setActivePath("landing");
+                setActiveTab("explore");
+                triggerToast(
+                  "Akun Ditangguhkan",
+                  "Sesi Anda diakhiri karena akun sedang dinonaktifkan oleh administrator.",
+                  "error"
+                );
+                return;
+              }
+
+              if (docState.role !== currentRole) {
+                const prevRole = currentRole;
+                currentRole = docState.role;
+                setFirestoreRole(currentRole);
+                setFirestoreRoleHint(currentRole);
+                setUser((prev) => (prev ? { ...prev, role: currentRole } : prev));
+                attachRealtime(syncedUser.id, currentRole);
+                refreshDB({ uid: syncedUser.id, role: currentRole }).catch(() => undefined);
+
+                if (!isRoleAdmin(currentRole)) {
+                  setActiveTab((prevTab) => (prevTab.startsWith("admin-") ? "explore" : prevTab));
+                } else if (prevRole === "ADMIN" && currentRole === "ADMIN") {
+                  // no-op
+                } else if (!isRoleSuperAdmin(currentRole)) {
+                  setActiveTab((prevTab) => (prevTab === "admin-super" ? "admin-dashboard" : prevTab));
+                }
+
+                triggerToast(
+                  "Hak Akses Diperbarui",
+                  `Role akun Anda sekarang: ${docState.firestoreRole}.`,
+                  "info"
+                );
+              }
+            });
+
+            setActivePath((prev) =>
+              prev === "landing" || prev === "auth" || prev === "admin-login"
+                ? "dashboard"
+                : prev
+            );
+          }
+        } else {
+          setFirestoreRoleHint("USER");
+          setFirestoreRole("USER");
+          setUser(null);
+          setToken(null);
+          await initDB({ uid: null, role: "USER" });
+          if (!active) return;
+          attachRealtime(null, "USER");
+        }
+
+        await syncFaviconMetadata();
+      } catch (err) {
+        console.error("NightVerse Firebase Init Error:", err);
+      } finally {
+        if (active) {
+          setAuthReady(true);
+          setDbLoaded(true);
+        }
+      }
+    });
 
     const handleCustomDbUpdate = () => {
-      setDbActionCount(prev => prev + 1);
+      setDbActionCount((prev) => prev + 1);
       setSystemSettings(db.settings.get());
-      const activeToken = sessionStorage.getItem("nv_token");
-      if (activeToken) {
-        const latestUser = db.users.getById(activeToken);
-        if (latestUser) {
-          setUser(prev => {
-            if (!prev) return latestUser;
-            if (JSON.stringify(prev) === JSON.stringify(latestUser)) return prev;
-            return latestUser;
-          });
-        }
-      }
+      setUser((prevUser) => {
+        if (!prevUser) return prevUser;
+        const latestUser = db.users.getById(prevUser.id);
+        if (!latestUser) return prevUser;
+        // Preserve Firestore-synced live role on runtime user object
+        const merged = { ...latestUser, role: prevUser.role };
+        if (JSON.stringify(prevUser) === JSON.stringify(merged)) return prevUser;
+        return merged;
+      });
     };
+
     const handleWindowFocus = () => {
       refreshDB().catch(() => undefined);
     };
 
-    let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribeRealtime = subscribeToSupabaseRealtime(() => {
-      if (realtimeDebounce) clearTimeout(realtimeDebounce);
-      realtimeDebounce = setTimeout(() => {
-        refreshDB().catch(() => undefined);
-      }, 400);
-    });
-
-    const sqlSyncInterval = setInterval(() => {
-      refreshDB().catch(() => undefined);
-    }, 15000);
-
-    window.addEventListener('focus', handleWindowFocus);
-    window.addEventListener('nightverse_tags_updated', handleCustomDbUpdate);
-    window.addEventListener('nightverse_db_updated', handleCustomDbUpdate);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("nightverse_tags_updated", handleCustomDbUpdate);
+    window.addEventListener("nightverse_db_updated", handleCustomDbUpdate);
 
     return () => {
+      active = false;
       if (realtimeDebounce) clearTimeout(realtimeDebounce);
-      unsubscribeRealtime();
-      clearInterval(sqlSyncInterval);
-      window.removeEventListener('focus', handleWindowFocus);
-      window.removeEventListener('nightverse_tags_updated', handleCustomDbUpdate);
-      window.removeEventListener('nightverse_db_updated', handleCustomDbUpdate);
+      if (unsubscribeRealtime) unsubscribeRealtime();
+      detachUserDoc();
+      unsubscribeAuth();
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("nightverse_tags_updated", handleCustomDbUpdate);
+      window.removeEventListener("nightverse_db_updated", handleCustomDbUpdate);
     };
   }, []);
 
@@ -234,7 +341,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [systemSettings?.faviconUrl, systemSettings?.faviconUpdatedAt]);
 
-  // Toggle CSS Theme Class
+  // Toggle CSS Theme Class (persisted in Firestore user profile, no localStorage/sessionStorage)
   const toggleTheme = () => {
     const newTheme = theme === "dark" ? "light" : "dark";
     setTheme(newTheme);
@@ -246,36 +353,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     if (user) {
       db.users.update(user.id, { profile: { ...user.profile, themePref: newTheme } });
-    }
-    try {
-      sessionStorage.setItem("nv_theme", newTheme);
-    } catch(err) {
-      console.warn(err);
+      db.syncNow([STORAGE_KEYS.USERS]).catch(() => undefined);
     }
   };
-
-  // Auth Session Logic
-  useEffect(() => {
-    if (!dbLoaded) return;
-    const checkAuth = () => {
-      const storedToken = sessionStorage.getItem("nv_token");
-      if (!storedToken) {
-        setToken(null);
-        setUser(null);
-        if (activePath !== "landing") setActivePath("landing");
-        return;
-      }
-
-      const foundUser = db.users.getById(storedToken);
-      if (foundUser) {
-        setUser(foundUser);
-        setToken(storedToken);
-        if (activePath === "landing") setActivePath("dashboard");
-      }
-    };
-
-    checkAuth();
-  }, [dbLoaded]);
 
   // Sync System Settings from local db
   useEffect(() => {
@@ -352,13 +432,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [token, user, dbActionCount]);
 
   useEffect(() => {
-    // Restore theme from SQL user profile or active tab session
+    // Restore theme from Firestore user profile
     const profileTheme = user?.profile?.themePref as "dark" | "light" | undefined;
-    const savedTheme = (profileTheme || sessionStorage.getItem("nv_theme")) as "dark" | "light" | null;
-    if (savedTheme === "dark" || savedTheme === "light") {
-      setTheme(savedTheme);
+    if (profileTheme === "dark" || profileTheme === "light") {
+      setTheme(profileTheme);
       const html = document.documentElement;
-      if (savedTheme === "light") {
+      if (profileTheme === "light") {
         html.classList.remove("dark");
       } else {
         html.classList.add("dark");
@@ -383,24 +462,48 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setToastAlerts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  const isSuperAdmin = isRoleSuperAdmin(firestoreRole);
+  const isAdmin = isRoleAdmin(firestoreRole);
+
   const login = (userData: any, sessionToken: string) => {
-    try {
-      sessionStorage.setItem("nv_token", sessionToken);
-    } catch(err) {
-      console.warn("Session storage error", err);
-    }
+    const resolvedRole: Role =
+      userData?.role === "SUPER_ADMIN" || userData?.role === "ADMIN" ? userData.role : "USER";
+    setFirestoreRole(resolvedRole);
+    setFirestoreRoleHint(resolvedRole);
     setToken(sessionToken);
-    setUser(userData);
+    setUser({ ...userData, role: resolvedRole });
+    refreshDB({ uid: sessionToken, role: resolvedRole }).catch(() => undefined);
     triggerToast("Authentication Succeeded", `Welcome back, ${userData.username}!`, "success");
     setActivePath("dashboard");
+    if (!isRoleAdmin(resolvedRole)) {
+      setActiveTab("explore");
+    }
   };
 
-  const logout = () => {
-    sessionStorage.removeItem("nv_token");
+  const googleLogin = async (): Promise<{ ok: boolean; error?: string }> => {
+    const res = await signInWithGoogle();
+    if (res.ok && res.user) {
+      login(res.user, res.user.id);
+      return { ok: true };
+    }
+    triggerToast("Login Google Gagal", res.error || "Tidak dapat masuk menggunakan Google.", "error");
+    return { ok: false, error: res.error };
+  };
+
+  const logout = async () => {
+    try {
+      await signOutFirebase();
+    } catch (err) {
+      console.warn("Firebase sign-out warning:", err);
+    }
+    setFirestoreRoleHint("USER");
+    setFirestoreRole("USER");
     setToken(null);
     setUser(null);
+    setNotifications([]);
     setActivePath("landing");
-    triggerToast("Logged Out Successfully", "Your session was securely cleared.", "info");
+    setActiveTab("explore");
+    triggerToast("Logged Out Successfully", "Your Firebase session was securely cleared.", "info");
   };
 
   const updateLocalProfile = (updatedProfile: any, updatedUsername?: string) => {
@@ -438,6 +541,17 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const navigateTo = (path: string, tab: string = "explore") => {
+    if (path === "dashboard" && tab.startsWith("admin-") && !isAdmin) {
+      triggerToast(
+        "Akses Admin Ditolak",
+        "Halaman ini hanya dapat diakses oleh akun dengan role admin atau super_admin di Firestore.",
+        "error"
+      );
+      setActivePath("dashboard");
+      setActiveTab("explore");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
     setActivePath(path);
     if (tab) {
       setActiveTab(tab);
@@ -461,7 +575,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const editUserContent = (item: any) => {
     if (!user) return;
-    if (item.userId !== user.id && user.role !== "ADMIN" && user.role !== "SUPER_ADMIN") {
+    if (item.userId !== user.id && !isAdmin) {
       triggerToast("Akses Ditolak", "Anda hanya dapat mengedit karya milik Anda sendiri.", "error");
       return;
     }
@@ -507,7 +621,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const triggerDBSync = () => setDbActionCount(prev => prev + 1);
 
   const takeModerationAction = async (notificationId: string, targetId: string, targetType: "blog" | "photo" | "video", approved: boolean, reason?: string, isRevision?: boolean) => {
-    if (!user || !["ADMIN", "SUPER_ADMIN", "MODERATOR"].includes(user.role)) return false;
+    if (!user || !isAdmin) return false;
     
     // Check if notification still exists and not taken
     const allNotes = db.notifications.getAll();
@@ -581,11 +695,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSearchResults(results);
   };
 
+  const getAuthHeaders = async (): Promise<Record<string, string>> => {
+    const idToken = await getCurrentIdToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    return headers;
+  };
+
   const saveSystemSettings = async (settings: Partial<SystemSettings>) => {
-    if (!user || (user.role !== "SUPER_ADMIN" && user.role !== "ADMIN")) return false;
-    
+    if (!user || !isAdmin) {
+      triggerToast("Akses Ditolak", "Hanya Admin atau Super Admin yang dapat mengubah pengaturan.", "error");
+      return false;
+    }
+
     // Security check: Only Super Admin can modify Media Approval settings
-    if (settings.mediaApproval && user.role !== "SUPER_ADMIN") {
+    if (settings.mediaApproval && !isSuperAdmin) {
       triggerToast("Access Denied 🔒", "Only Super Admin can modify Media Approval settings.", "error");
       return false;
     }
@@ -607,37 +731,40 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setToastAlerts([]);
     }
 
-    // Flush settings to Supabase SQL immediately and check result
+    // Flush settings to Firebase Firestore immediately and check result
     const syncRes = await db.syncNow([STORAGE_KEYS.SYSTEM_SETTINGS]);
     triggerDBSync();
 
-    // Synchronize to backend Express server if reachable
+    // Synchronize authoritative approval policy to backend Express server using Firebase ID token
     try {
       if (settings.mediaApproval) {
-        await fetch("/api/settings/approval", {
+        const res = await fetch("/api/settings/approval", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
-            userRole: user.role,
             mediaApproval: settings.mediaApproval,
           }),
         });
+        if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 503)) {
+          const data = await res.json().catch(() => ({}));
+          triggerToast("Validasi Backend", data.error || "Server menolak perubahan approval tanpa kredensial Super Admin valid.", "error");
+        }
       }
     } catch {
-      // Local cache + Supabase sync in db.settings.save is primary
+      // Firestore sync in db.settings.save is primary
     }
 
-    if (!syncRes.ok && isSupabaseConfigured()) {
-      triggerToast("Tersimpan Lokal (Sync Peringatan)", syncRes.error || "Gagal menyinkronkan ke database Supabase.", "error");
+    if (!syncRes.ok && isFirebaseConfigured()) {
+      triggerToast("Gagal Sinkronisasi Firestore", syncRes.error || "Gagal menyinkronkan ke database Firebase Firestore.", "error");
       return false;
     }
 
-    triggerToast("Settings Applied Permanently", "Config registry updated in database.", "success");
+    triggerToast("Settings Applied Permanently", "Config registry updated in Firebase Firestore.", "success");
     return true;
   };
 
   const uploadLogo = async (file: File): Promise<{ success: boolean; logoUrl?: string; error?: string }> => {
-    if (!user || (user.role !== "SUPER_ADMIN" && user.role !== "ADMIN")) {
+    if (!user || !isAdmin) {
       const msg = "Hanya Administrator atau Super Admin yang dapat mengubah Application Logo.";
       triggerToast("Akses Ditolak 🔒", msg, "error");
       return { success: false, error: msg };
@@ -654,20 +781,19 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const prepared = await prepareLogoUploadDataUrl(file, validation.extension);
       let finalLogoUrl = prepared.dataUrl;
 
-      // Compact logos (<= ~250KB) store cleanly as optimized data URIs so they sync across Supabase & all URLs;
-      // larger animated GIFs upload via backend /api/settings/logo storage.
+      // Compact logos (<= ~250KB) store cleanly as optimized data URIs synced via Firestore;
+      // larger animated GIFs upload via authenticated backend /api/settings/logo storage.
       if (prepared.dataUrl.length > MAX_INLINE_LOGO_DATA_URI_CHARS) {
         const res = await fetch("/api/settings/logo", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
-            userRole: user.role,
             fileBase64: prepared.dataUrl,
             fileName: file.name,
             mimeType: prepared.mimeType,
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           throw new Error(data.error || "Gagal mengunggah logo ke server storage.");
         }
@@ -681,8 +807,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const syncRes = await db.syncNow([STORAGE_KEYS.SYSTEM_SETTINGS]);
       triggerDBSync();
 
-      if (!syncRes.ok && isSupabaseConfigured()) {
-        triggerToast("Logo Terpasang (Sync Peringatan)", syncRes.error || "Gagal menyinkronkan logo ke Supabase.", "error");
+      if (!syncRes.ok && isFirebaseConfigured()) {
+        triggerToast("Logo Sync Peringatan", syncRes.error || "Gagal menyinkronkan logo ke Firebase Firestore.", "error");
         return { success: false, logoUrl: finalLogoUrl, error: syncRes.error };
       }
 
@@ -696,18 +822,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const resetLogo = async (): Promise<boolean> => {
-    if (!user || (user.role !== "SUPER_ADMIN" && user.role !== "ADMIN")) {
+    if (!user || !isAdmin) {
       triggerToast("Akses Ditolak 🔒", "Hanya Administrator atau Super Admin yang dapat mereset Application Logo.", "error");
       return false;
     }
 
     try {
       try {
-        await fetch("/api/settings/logo/reset", {
+        const res = await fetch("/api/settings/logo/reset", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ userRole: user.role }),
+          headers: await getAuthHeaders(),
         });
+        if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 503)) {
+          const data = await res.json().catch(() => ({}));
+          triggerToast("Validasi Backend", data.error || "Server memerlukan otorisasi admin valid.", "error");
+        }
       } catch {
         // Non-blocking if backend disk file was absent
       }
@@ -719,8 +848,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const syncRes = await db.syncNow([STORAGE_KEYS.SYSTEM_SETTINGS]);
       triggerDBSync();
 
-      if (!syncRes.ok && isSupabaseConfigured()) {
-        triggerToast("Reset Lokal (Sync Peringatan)", syncRes.error || "Gagal menyinkronkan reset logo ke Supabase.", "error");
+      if (!syncRes.ok && isFirebaseConfigured()) {
+        triggerToast("Reset Sync Peringatan", syncRes.error || "Gagal menyinkronkan reset logo ke Firebase Firestore.", "error");
         return false;
       }
 
@@ -733,7 +862,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const uploadFavicon = async (file: File): Promise<{ success: boolean; error?: string }> => {
-    if (!user || user.role !== "SUPER_ADMIN") {
+    if (!user || !isSuperAdmin) {
       triggerToast("Akses Ditolak 🔒", "Hanya Super Admin yang dapat mengganti favicon website.", "error");
       return { success: false, error: "Hanya Super Admin yang dapat mengganti favicon website." };
     }
@@ -753,16 +882,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         reader.readAsDataURL(file);
       });
 
-      // Send to backend for permanent filesystem storage
+      // Send to authenticated backend for permanent filesystem storage
       let newFaviconUrl = "";
       let updatedAt = Date.now();
 
       try {
         const response = await fetch("/api/settings/favicon", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
-            userRole: user.role,
             fileBase64,
             fileName: file.name,
             mimeType: file.type,
@@ -770,7 +898,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         });
 
         if (!response.ok) {
-          const errorData = await response.json();
+          const errorData = await response.json().catch(() => ({}));
           throw new Error(errorData.error || "Gagal mengunggah favicon ke backend storage.");
         }
 
@@ -783,7 +911,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updatedAt = Date.now();
       }
 
-      // Persist into database system settings & flush immediately to Supabase
+      // Persist into database system settings & flush immediately to Firebase Firestore
       db.settings.save({
         faviconUrl: newFaviconUrl,
         faviconUpdatedAt: updatedAt,
@@ -792,11 +920,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const updated = db.settings.get();
       setSystemSettings(updated);
 
-      // Apply directly to browser tab and flush to Supabase
+      // Apply directly to browser tab and flush to Firestore
       updateBrowserFavicon(newFaviconUrl, updatedAt);
       const syncResult = await db.syncNow([STORAGE_KEYS.SYSTEM_SETTINGS]);
       if (!syncResult.ok) {
-        console.warn("[NightVerse Favicon] Supabase sync warning:", syncResult.error);
+        console.warn("[NightVerse Favicon] Firestore sync warning:", syncResult.error);
       }
       triggerDBSync();
 
@@ -810,18 +938,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const resetFavicon = async (): Promise<boolean> => {
-    if (!user || user.role !== "SUPER_ADMIN") {
+    if (!user || !isSuperAdmin) {
       triggerToast("Akses Ditolak 🔒", "Hanya Super Admin yang dapat mereset favicon website.", "error");
       return false;
     }
 
     try {
       try {
-        await fetch("/api/settings/favicon/reset", {
+        const res = await fetch("/api/settings/favicon/reset", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ userRole: user.role }),
+          headers: await getAuthHeaders(),
         });
+        if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 503)) {
+          const data = await res.json().catch(() => ({}));
+          triggerToast("Validasi Backend", data.error || "Server memerlukan otorisasi Super Admin valid.", "error");
+        }
       } catch (backendErr) {
         console.warn("Backend reset error:", backendErr);
       }
@@ -859,7 +990,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         user,
         token,
         login,
+        googleLogin,
         logout,
+        authReady,
+        isAdmin,
+        isSuperAdmin,
         updateLocalProfile,
         setActiveBadge,
         activePath,

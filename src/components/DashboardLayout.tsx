@@ -18,7 +18,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     user, logout, activeTab, navigateTo, viewProfile, theme, toggleTheme,
     notifications, unreadNotificationsCount, markNotificationsAsRead,
     globalSearchQuery, searchResults, triggerSearch, setFocusedContent,
-    systemSettings, followActionCount, toggleFollow
+    systemSettings, followActionCount, toggleFollow,
+    isAdmin, isSuperAdmin
   } = useAppState();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -96,8 +97,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
 
   if (!user) return null;
 
-  // Resolve user clearance levels
-  const isElevated = user.role === "SUPER_ADMIN" || user.role === "ADMIN" || user.role === "MODERATOR";
+  // Resolve user clearance levels directly from Firestore users/{uid}.role
+  const isElevated = isAdmin;
 
   // Navigation Items according to standard Role-Based Access Controls
   const generalSidebarMenu = [
@@ -118,7 +119,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     { label: "Documentation", tab: "admin-docs", icon: BookOpen, glow: false },
     { label: "System Settings", tab: "admin-settings", icon: Settings, glow: false },
     { label: "Audit Center", tab: "admin-audit", icon: Shield, glow: false },
-    ...(user.role === "SUPER_ADMIN" ? [{ label: "Super Admin Tools", tab: "admin-super", icon: ShieldAlert, glow: true }] : []),
+    ...(isSuperAdmin ? [{ label: "Super Admin Tools", tab: "admin-super", icon: ShieldAlert, glow: true }] : []),
   ];
 
   const handleNav = (tab: string) => {

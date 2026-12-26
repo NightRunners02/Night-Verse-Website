@@ -1,0 +1,535 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Default Deny Catch-All
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Core Auth & Validation Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password' ||
+        request.auth.token.firebase.sign_in_provider == 'google.com'
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    // Authorization strictly via Cloud Firestore `users/{uid}.role` document.
+    // Supported roles: 'user', 'admin', 'super_admin'.
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return isVerified() && hasUserDoc() && currentUserRole() == 'super_admin';
+    }
+
+    function isAdmin() {
+      return isVerified() && hasUserDoc() && currentUserRole() in ['admin', 'super_admin'];
+    }
+
+    function isModeratorOrAbove() {
+      return isAdmin();
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptNum(data, key) {
+      return !(key in data) || data[key] is int || data[key] is float;
+    }
+
+    function isOptList(data, key, maxSize) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxSize);
+    }
+
+    function isValidStatus(s) {
+      return s in ['PENDING', 'APPROVED', 'REJECTED', 'REVISION', 'DRAFT'];
+    }
+
+    function isAutoApprove(contentKey) {
+      return exists(/databases/$(database)/documents/site_settings/global) &&
+        get(/databases/$(database)/documents/site_settings/global).data.mediaApproval[contentKey] == true;
+    }
+
+    function isValidContentCreate(data, contentKey) {
+      return isStr(data.id, 1, 128) &&
+        isStr(data.userId, 1, 128) &&
+        data.userId == request.auth.uid &&
+        isStr(data.title, 1, 300) &&
+        data.visibility in ['public', 'private'] &&
+        data.engagement in ['open', 'muted'] &&
+        isValidStatus(data.approvalStatus) &&
+        isOptStr(data, 'description', 5000) &&
+        isOptStr(data, 'content', 100000) &&
+        isOptStr(data, 'thumbnail', 100000) &&
+        isOptStr(data, 'thumbnailUrl', 100000) &&
+        isOptStr(data, 'authorName', 120) &&
+        isOptStr(data, 'authorAvatar', 50000) &&
+        isOptList(data, 'tags', 30) &&
+        isOptList(data, 'mediaUrls', 25) &&
+        isOptList(data, 'videoUrls', 20) &&
+        isOptList(data, 'likedBy', 500) &&
+        isOptList(data, 'favoritedBy', 500) &&
+        isOptList(data, 'bookmarkedBy', 500) &&
+        isOptList(data, 'comments', 200) &&
+        isOptNum(data, 'views') &&
+        isOptNum(data, 'likesCount') &&
+        isOptStr(data, 'createdAt', 64) &&
+        isOptStr(data, 'updatedAt', 64) &&
+        (
+          isAdmin() ||
+          data.approvalStatus == 'DRAFT' ||
+          data.approvalStatus == 'PENDING' ||
+          (data.approvalStatus == 'APPROVED' && isAutoApprove(contentKey))
+        );
+    }
+
+    function isValidContentUpdate(contentKey) {
+      let data = request.resource.data;
+      let existing = resource.data;
+      return isStr(data.title, 1, 300) &&
+        data.userId == existing.userId &&
+        data.visibility in ['public', 'private'] &&
+        data.engagement in ['open', 'muted'] &&
+        isValidStatus(data.approvalStatus) &&
+        isOptStr(data, 'description', 5000) &&
+        isOptStr(data, 'content', 100000) &&
+        isOptList(data, 'tags', 30) &&
+        isOptList(data, 'videoUrls', 20) &&
+        isOptList(data, 'mediaUrls', 25) &&
+        (
+          isModeratorOrAbove() ||
+          (
+            isOwner(existing.userId) &&
+            (
+              data.approvalStatus == existing.approvalStatus ||
+              data.approvalStatus == 'DRAFT' ||
+              data.approvalStatus == 'PENDING' ||
+              (data.approvalStatus == 'APPROVED' && isAutoApprove(contentKey))
+            )
+          )
+        );
+    }
+
+    // =========================================================================
+    // 1. Admins Registry (Backend Admin SDK ONLY — zero client-side writes)
+    // =========================================================================
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // 1b. Usernames Uniqueness Registry (Non-PII: uid, hasEmail, createdAt)
+    // =========================================================================
+    match /usernames/{username} {
+      allow get: if isValidId(username);
+      allow list: if false;
+      allow create: if isValidId(username) && isVerified() &&
+        isOwner(request.resource.data.uid) &&
+        !exists(/databases/$(database)/documents/usernames/$(username)) &&
+        request.resource.data.hasEmail is bool;
+      allow update: if false;
+      allow delete: if isValidId(username) && (isOwner(resource.data.uid) || isSuperAdmin());
+    }
+
+    // =========================================================================
+    // 1c. Auth Credentials (Backend Admin SDK ONLY — salted scrypt hashes)
+    // =========================================================================
+    match /auth_credentials/{uid} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 2. Users (Private PII Isolated — auto role 'user', only super_admin edits role)
+    // =========================================================================
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isVerified() && isOwner(uid) &&
+        request.resource.data.uid == uid &&
+        isStr(request.resource.data.username, 1, 64) &&
+        request.resource.data.role == 'user' &&
+        request.resource.data.accountStatus == 'active' &&
+        request.resource.data.isSuspended == false;
+      allow update: if isValidId(uid) && isVerified() && (
+        (
+          isSuperAdmin() &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.role in ['user', 'admin', 'super_admin'] &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        ) ||
+        (
+          isAdmin() &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.role == resource.data.role &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        ) ||
+        (
+          isOwner(uid) &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.role == resource.data.role &&
+          (!('isSuspended' in resource.data) || request.resource.data.isSuspended == resource.data.isSuspended) &&
+          (!('accountStatus' in resource.data) || request.resource.data.accountStatus == resource.data.accountStatus) &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+          isStr(request.resource.data.username, 1, 64)
+        )
+      );
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 3. Public Profiles (Non-PII Creator Directory)
+    // =========================================================================
+    match /public_profiles/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+      allow create, update: if isValidId(uid) && isVerified() && (isOwner(uid) || isAdmin()) &&
+        request.resource.data.uid == uid &&
+        isStr(request.resource.data.username, 1, 64) &&
+        isOptStr(request.resource.data, 'displayName', 120) &&
+        isOptStr(request.resource.data, 'bio', 1000) &&
+        isOptStr(request.resource.data, 'photoURL', 100000) &&
+        isOptList(request.resource.data, 'badges', 30) &&
+        isOptList(request.resource.data, 'interests', 25);
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 4. User Settings
+    // =========================================================================
+    match /user_settings/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow create, update: if isValidId(uid) && isVerified() && (isOwner(uid) || isAdmin()) &&
+        request.resource.data.uid == uid &&
+        (!('themePref' in request.resource.data) || request.resource.data.themePref in ['dark', 'light']);
+      allow delete: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+    }
+
+    // =========================================================================
+    // 5. Global Site Settings (singleton doc id: global)
+    // =========================================================================
+    match /site_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create: if isValidId(settingId) && isSuperAdmin() &&
+        isStr(request.resource.data.websiteName, 1, 120) &&
+        isStr(request.resource.data.logoText, 1, 80) &&
+        isOptStr(request.resource.data, 'logoUrl', 400000) &&
+        isOptStr(request.resource.data, 'faviconUrl', 400000);
+      allow update: if isValidId(settingId) && isAdmin() &&
+        isStr(request.resource.data.websiteName, 1, 120) &&
+        isStr(request.resource.data.logoText, 1, 80) &&
+        isOptStr(request.resource.data, 'logoUrl', 400000) &&
+        isOptStr(request.resource.data, 'faviconUrl', 400000) &&
+        (
+          isSuperAdmin() ||
+          request.resource.data.mediaApproval == resource.data.mediaApproval
+        );
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 6. Posts (Blogs), Works (Photos), Videos
+    // =========================================================================
+    match /posts/{postId} {
+      allow get: if isValidId(postId) && (
+        (resource.data.visibility == 'public' && resource.data.approvalStatus == 'APPROVED') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isModeratorOrAbove()
+      );
+      allow list: if (resource.data.visibility == 'public' && resource.data.approvalStatus == 'APPROVED') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isModeratorOrAbove();
+      allow create: if isValidId(postId) && isVerified() && isValidContentCreate(request.resource.data, 'blog');
+      allow update: if isValidId(postId) && isVerified() && isValidContentUpdate('blog');
+      allow delete: if isValidId(postId) && isVerified() && (isOwner(resource.data.userId) || isModeratorOrAbove());
+    }
+
+    match /works/{workId} {
+      allow get: if isValidId(workId) && (
+        (resource.data.visibility == 'public' && resource.data.approvalStatus == 'APPROVED') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isModeratorOrAbove()
+      );
+      allow list: if (resource.data.visibility == 'public' && resource.data.approvalStatus == 'APPROVED') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isModeratorOrAbove();
+      allow create: if isValidId(workId) && isVerified() && isValidContentCreate(request.resource.data, 'photo');
+      allow update: if isValidId(workId) && isVerified() && isValidContentUpdate('photo');
+      allow delete: if isValidId(workId) && isVerified() && (isOwner(resource.data.userId) || isModeratorOrAbove());
+    }
+
+    match /videos/{videoId} {
+      allow get: if isValidId(videoId) && (
+        (resource.data.visibility == 'public' && resource.data.approvalStatus == 'APPROVED') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isModeratorOrAbove()
+      );
+      allow list: if (resource.data.visibility == 'public' && resource.data.approvalStatus == 'APPROVED') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isModeratorOrAbove();
+      allow create: if isValidId(videoId) && isVerified() && isValidContentCreate(request.resource.data, 'video');
+      allow update: if isValidId(videoId) && isVerified() && isValidContentUpdate('video');
+      allow delete: if isValidId(videoId) && isVerified() && (isOwner(resource.data.userId) || isModeratorOrAbove());
+    }
+
+    // =========================================================================
+    // 7. Visibility Settings & Approvals
+    // =========================================================================
+    match /visibility_settings/{contentId} {
+      allow get: if isValidId(contentId);
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(contentId) && isVerified() &&
+        (request.resource.data.ownerId == request.auth.uid || isModeratorOrAbove()) &&
+        request.resource.data.visibility in ['public', 'private'] &&
+        request.resource.data.engagement in ['open', 'muted'];
+      allow delete: if isValidId(contentId) && isVerified() &&
+        (resource.data.ownerId == request.auth.uid || isModeratorOrAbove());
+    }
+
+    match /approvals/{approvalId} {
+      allow get: if isValidId(approvalId) && isSignedIn() &&
+        (resource.data.ownerId == request.auth.uid || isModeratorOrAbove());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isModeratorOrAbove());
+      allow create: if isValidId(approvalId) && isVerified() &&
+        (isModeratorOrAbove() || (request.resource.data.ownerId == request.auth.uid && request.resource.data.status in ['PENDING', 'APPROVED']));
+      allow update: if isValidId(approvalId) && isVerified() &&
+        (isModeratorOrAbove() || (isOwner(resource.data.ownerId) && request.resource.data.status == 'PENDING'));
+      allow delete: if isValidId(approvalId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 8. Comments
+    // =========================================================================
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if true;
+      allow create: if isValidId(commentId) && isVerified() &&
+        request.resource.data.userId == request.auth.uid &&
+        isStr(request.resource.data.contentId, 1, 128) &&
+        isStr(request.resource.data.message, 1, 3000) &&
+        request.resource.data.status in ['ACTIVE', 'HIDDEN', 'DELETED'];
+      allow update: if isValidId(commentId) && isVerified() &&
+        (isOwner(resource.data.userId) || isModeratorOrAbove()) &&
+        request.resource.data.userId == resource.data.userId &&
+        isStr(request.resource.data.message, 1, 3000);
+      allow delete: if isValidId(commentId) && isVerified() &&
+        (isOwner(resource.data.userId) || isModeratorOrAbove());
+    }
+
+    // =========================================================================
+    // 9. Engagements (likes, favorites, bookmarks, follows)
+    // =========================================================================
+    match /engagements/{engagementId} {
+      allow get: if isValidId(engagementId);
+      allow list: if true;
+      allow create: if isValidId(engagementId) && isVerified() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.type in ['like', 'favorite', 'bookmark', 'follow'] &&
+        isStr(request.resource.data.targetId, 1, 128);
+      allow update: if isValidId(engagementId) && isVerified() && isOwner(resource.data.userId);
+      allow delete: if isValidId(engagementId) && isVerified() && (isOwner(resource.data.userId) || isAdmin());
+    }
+
+    // =========================================================================
+    // 10. Notifications (Recipient-scoped & field-hardened)
+    // =========================================================================
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        resource.data.recipientId == request.auth.uid ||
+        (resource.data.recipientId == 'admin' && isModeratorOrAbove())
+      );
+      allow list: if isSignedIn() && (
+        resource.data.recipientId == request.auth.uid ||
+        (resource.data.recipientId == 'admin' && isModeratorOrAbove())
+      );
+      allow create: if isValidId(notificationId) && isVerified() &&
+        isStr(request.resource.data.recipientId, 1, 128) &&
+        isStr(request.resource.data.title, 1, 200) &&
+        isStr(request.resource.data.message, 1, 1000) &&
+        request.resource.data.isRead is bool;
+      allow update: if isValidId(notificationId) && isVerified() && (
+        isModeratorOrAbove() ||
+        (
+          resource.data.recipientId == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']) &&
+          request.resource.data.isRead is bool
+        )
+      );
+      allow delete: if isValidId(notificationId) && isVerified() && (
+        resource.data.recipientId == request.auth.uid ||
+        (resource.data.recipientId == 'admin' && isModeratorOrAbove())
+      );
+    }
+
+    // =========================================================================
+    // 11. Reports
+    // =========================================================================
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() &&
+        (resource.data.reporterId == request.auth.uid || isModeratorOrAbove());
+      allow list: if isModeratorOrAbove();
+      allow create: if isValidId(reportId) && isVerified() &&
+        request.resource.data.reporterId == request.auth.uid &&
+        isStr(request.resource.data.reason, 1, 500) &&
+        isOptStr(request.resource.data, 'description', 3000) &&
+        request.resource.data.status == 'OPEN';
+      allow update, delete: if isValidId(reportId) && isModeratorOrAbove();
+    }
+
+    // =========================================================================
+    // 12. Tags & Categories (Protected moderation status)
+    // =========================================================================
+    match /tags/{tagId} {
+      allow get: if isValidId(tagId);
+      allow list: if true;
+      allow create: if isValidId(tagId) && isVerified() &&
+        isStr(request.resource.data.name, 1, 80) &&
+        request.resource.data.status in ['APPROVED', 'PENDING', 'REJECTED'];
+      allow update: if isValidId(tagId) && isVerified() && (
+        isModeratorOrAbove() ||
+        (
+          request.resource.data.name == resource.data.name &&
+          request.resource.data.status == resource.data.status &&
+          request.resource.data.isBanned == resource.data.isBanned
+        )
+      );
+      allow delete: if isValidId(tagId) && isModeratorOrAbove();
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 13. Activity Logs (Append-only for staff)
+    // =========================================================================
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isModeratorOrAbove();
+      allow list: if isModeratorOrAbove();
+      allow create: if isValidId(logId) && isModeratorOrAbove() &&
+        isStr(request.resource.data.action, 1, 120) &&
+        isStr(request.resource.data.details, 1, 2000);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 14. Badges & Badge Awards
+    // =========================================================================
+    match /badges/{badgeId} {
+      allow get: if isValidId(badgeId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(badgeId) && isAdmin();
+    }
+
+    match /badge_awards/{awardId} {
+      allow get: if isValidId(awardId);
+      allow list: if true;
+      allow create, update: if isValidId(awardId) && isModeratorOrAbove();
+      allow delete: if isValidId(awardId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 15. Documentations, Revisions & Changelogs
+    // =========================================================================
+    match /documentations/{docId} {
+      allow get: if isValidId(docId) && (resource.data.status == 'PUBLISHED' || isAdmin());
+      allow list: if resource.data.status == 'PUBLISHED' || isAdmin();
+      allow create, update, delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /doc_revisions/{revId} {
+      allow get: if isValidId(revId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(revId) && isAdmin();
+      allow delete: if isValidId(revId) && isSuperAdmin();
+    }
+
+    match /changelogs/{changelogId} {
+      allow get: if isValidId(changelogId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(changelogId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 16. Support Tickets & Ticket Messages (Field-hardened)
+    // =========================================================================
+    match /support_tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isModeratorOrAbove());
+      allow list: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isModeratorOrAbove());
+      allow create: if isValidId(ticketId) && isVerified() &&
+        request.resource.data.userId == request.auth.uid &&
+        isStr(request.resource.data.subject, 1, 200) &&
+        isStr(request.resource.data.description, 1, 5000) &&
+        request.resource.data.status == 'OPEN';
+      allow update: if isValidId(ticketId) && isVerified() && (
+        isModeratorOrAbove() ||
+        (
+          isOwner(resource.data.userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.assignedStaffId == resource.data.assignedStaffId &&
+          request.resource.data.assignedStaffName == resource.data.assignedStaffName
+        )
+      );
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    match /ticket_messages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (
+        resource.data.senderId == request.auth.uid ||
+        isModeratorOrAbove() ||
+        (
+          exists(/databases/$(database)/documents/support_tickets/$(resource.data.ticketId)) &&
+          get(/databases/$(database)/documents/support_tickets/$(resource.data.ticketId)).data.userId == request.auth.uid
+        )
+      );
+      allow list: if isSignedIn() && (
+        resource.data.senderId == request.auth.uid ||
+        isModeratorOrAbove() ||
+        (
+          exists(/databases/$(database)/documents/support_tickets/$(resource.data.ticketId)) &&
+          get(/databases/$(database)/documents/support_tickets/$(resource.data.ticketId)).data.userId == request.auth.uid
+        )
+      );
+      allow create: if isValidId(messageId) && isVerified() &&
+        request.resource.data.senderId == request.auth.uid &&
+        isStr(request.resource.data.ticketId, 1, 128) &&
+        isStr(request.resource.data.message, 1, 5000);
+      allow update, delete: if isValidId(messageId) && isAdmin();
+    }
+  }
+}

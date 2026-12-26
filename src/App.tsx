@@ -14,14 +14,15 @@ import { NotificationCenter } from "./components/NotificationCenter.js";
 import { UserDirectory } from "./components/UserDirectory.js";
 import { AdminWorkspace } from "./components/AdminWorkspace.js";
 import { ContentLightbox } from "./components/ContentLightbox.js";
-import { X, Sparkles, CheckCircle, AlertTriangle, Info, BellRing } from "lucide-react";
+import { X, Sparkles, CheckCircle, AlertTriangle, Info, BellRing, ShieldAlert } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
 // Nested Core App router
 const AppRouter: React.FC = () => {
   const { 
     activePath: activeView, activeTab, toastAlerts, dismissToast, theme,
-    focusedContent, setFocusedContent, dbLoaded, systemSettings
+    focusedContent, setFocusedContent, dbLoaded, systemSettings,
+    isAdmin, isSuperAdmin, navigateTo
   } = useAppState();
 
   // Route sub-views in dashboard
@@ -59,8 +60,42 @@ const AppRouter: React.FC = () => {
       case "admin-users":
       case "admin-tags":
       case "admin-logs":
-      case "admin-docs":
+      case "admin-docs": {
+        const requiresSuper = activeTab === "admin-super";
+        const requiresAdmin = [
+          "admin-settings",
+          "admin-users",
+          "admin-badges",
+          "admin-docs",
+        ].includes(activeTab);
+        const allowed = requiresSuper ? isSuperAdmin : isAdmin;
+
+        if (!allowed) {
+          return (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center">
+              <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-5">
+                <ShieldAlert className="w-8 h-8 text-rose-400" />
+              </div>
+              <h2 className="font-space text-2xl font-black text-white tracking-tight">
+                Akses Ditolak
+              </h2>
+              <p className="mt-2 max-w-md text-sm text-slate-400 leading-relaxed">
+                {requiresSuper
+                  ? "Halaman ini hanya dapat diakses oleh akun dengan role super_admin pada dokumen Firestore."
+                  : "Halaman ini hanya dapat diakses oleh akun dengan role admin atau super_admin pada dokumen Firestore."}
+              </p>
+              <button
+                type="button"
+                onClick={() => navigateTo("dashboard", "explore")}
+                className="mt-6 px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold uppercase tracking-wider transition-all cursor-pointer"
+              >
+                Kembali ke Explore Feed
+              </button>
+            </div>
+          );
+        }
         return <AdminWorkspace />;
+      }
       default:
         return <ExploreFeed />;
     }
@@ -87,8 +122,8 @@ const AppRouter: React.FC = () => {
             <div className="w-16 h-16 border-4 border-purple-500/20 border-t-purple-500 rounded-full animate-spin"></div>
             <Sparkles className="absolute inset-0 m-auto w-6 h-6 text-purple-400 animate-pulse" />
           </div>
-          <h2 className="mt-6 font-space font-bold text-xl tracking-tighter text-white">Initializing Storage</h2>
-          <p className="mt-2 text-slate-400 text-sm font-sans">Preparing your 10GB sandbox workspace...</p>
+          <h2 className="mt-6 font-space font-bold text-xl tracking-tighter text-white">Initializing NightVerse</h2>
+          <p className="mt-2 text-slate-400 text-sm font-sans">Connecting to Firebase Firestore...</p>
         </div>
       );
     }
@@ -231,9 +266,6 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
   }
 
   handleReset = () => {
-    try {
-      sessionStorage.clear();
-    } catch {}
     window.location.reload();
   };
 

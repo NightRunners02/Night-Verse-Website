@@ -9,12 +9,14 @@ import { hashPassword } from "./crypto.js";
 import { DEFAULT_DOC_CATEGORIES, DEFAULT_DOC_ARTICLES, DEFAULT_CHANGELOGS } from "./defaultDocs.js";
 import {
   STORAGE_KEYS,
-  hydrateAllFromSupabase,
-  pushInitialSnapshotToSupabase,
-  scheduleSupabaseSync,
-  flushSupabaseSync,
+  hydrateAllFromFirestore,
+  pushInitialSnapshotToFirestore,
+  scheduleFirestoreSync,
+  flushFirestoreSync,
   isKeyPendingSync,
-} from "./supabaseSync.js";
+  setFirestoreRoleHint,
+} from "./firestoreService.js";
+import type { Role as FirebaseRole } from "../types.js";
 
 // Keys for Storage
 const KEYS = STORAGE_KEYS;
@@ -24,20 +26,20 @@ const CACHE: Record<string, any> = {};
 let dbInitialized = false;
 let suppressRemoteSync = false;
 
-// Generic helper to get data strictly from SQL-hydrated in-memory cache
+// Generic helper to get data strictly from Firestore-hydrated in-memory cache
 const get = <T>(key: string, defaultValue: T): T => {
   if (CACHE[key] !== undefined) return CACHE[key];
   return defaultValue;
 };
 
-// Generic helper to save data strictly to in-memory cache and sync to Supabase SQL database
+// Generic helper to save data to in-memory cache and sync to Firebase Firestore
 const set = <T>(key: string, data: T): void => {
   // 1. Update Memory Cache (Instant synchronous UI availability)
   CACHE[key] = data;
 
-  // 2. Async Diff Sync to Supabase SQL Database via PostgREST (/rest/v1/)
+  // 2. Async Diff Sync to Firebase Firestore
   if (!suppressRemoteSync) {
-    scheduleSupabaseSync(key, data);
+    scheduleFirestoreSync(key, data);
   }
 };
 
@@ -318,13 +320,16 @@ export const DEFAULT_FEATURED_VIDEOS: Video[] = [
   }
 ];
 
-// Initialize Database strictly from Supabase SQL (no localStorage/IndexedDB persistence)
-export const initDB = async (): Promise<void> => {
-  if (dbInitialized) return;
+// Initialize Database strictly from Firebase Firestore (no localStorage/IndexedDB persistence)
+export const initDB = async (options?: { uid?: string | null; role?: FirebaseRole | null }): Promise<void> => {
+  if (options?.role) {
+    setFirestoreRoleHint(options.role);
+  }
+  if (dbInitialized && !options?.uid) return;
 
-  // 1. Hydrate live state directly from Supabase SQL database
-  const remoteReport = await hydrateAllFromSupabase();
-  if (remoteReport.connected && remoteReport.remoteHasCoreSeed) {
+  // 1. Hydrate live state directly from Firebase Firestore
+  const remoteReport = await hydrateAllFromFirestore(options);
+  if (remoteReport.connected) {
     suppressRemoteSync = true;
     try {
       for (const key of remoteReport.loadedKeys) {
@@ -338,35 +343,12 @@ export const initDB = async (): Promise<void> => {
     }
   }
 
-  // 2. Initial Seed / Upgrade Check in memory (synced to Supabase SQL)
+  // 2. Initial Seed / Upgrade Check in memory (never forces default mock users with plaintext passwords)
   const existingUsers = get<User[]>(KEYS.USERS, []);
   if (!existingUsers || existingUsers.length === 0) {
-    set(KEYS.USERS, DEFAULT_USERS);
-  } else {
-    // Dynamic Merge & Upgrade to ensure all default users are fully configured with passwords
-    let modified = false;
-    DEFAULT_USERS.forEach(defU => {
-      const index = existingUsers.findIndex(u => u.id === defU.id || u.username === defU.username || u.email === defU.email);
-      if (index === -1) {
-        existingUsers.push(defU);
-        modified = true;
-      } else {
-        const u = existingUsers[index];
-        // Upgrade legacy admin properties if they changed, or set missing passwordHash
-        if (!u.passwordHash || u.email === "admin@nightverse.com" && u.id === "admin-1") {
-          existingUsers[index] = {
-            ...u,
-            email: u.id === "admin-1" ? "superadmin@nightverse.com" : u.email,
-            passwordHash: u.passwordHash || defU.passwordHash
-          };
-          modified = true;
-        }
-      }
-    });
-    if (modified) {
-      set(KEYS.USERS, existingUsers);
-    }
+    CACHE[KEYS.USERS] = [];
   }
+
   if (!get(KEYS.SYSTEM_SETTINGS, null)) set(KEYS.SYSTEM_SETTINGS, DEFAULT_SYSTEM_SETTINGS);
   if (!get(KEYS.BLOGS, null)) set(KEYS.BLOGS, []);
   const currentVideos = get<Video[]>(KEYS.VIDEOS, null);
@@ -542,20 +524,23 @@ export const initDB = async (): Promise<void> => {
     if (catsModified) set(KEYS.DOC_CATEGORIES, currentCats);
   }
 
-  // 3. Push any seeded or upgraded defaults back to Supabase SQL if connected
+  // 3. Push any missing global catalog defaults to Firebase Firestore (Admin only)
   if (remoteReport.connected) {
-    pushInitialSnapshotToSupabase(CACHE).catch((err) => {
-      console.warn("[NightVerse Supabase] Background seed sync warning:", err);
+    pushInitialSnapshotToFirestore(CACHE).catch((err) => {
+      console.warn("[NightVerse Firestore] Background seed sync warning:", err);
     });
   }
 
   dbInitialized = true;
 };
 
-// Pull live latest state from Supabase SQL into memory cache
-export const refreshDB = async (): Promise<boolean> => {
-  const remoteReport = await hydrateAllFromSupabase();
-  if (!remoteReport.connected || !remoteReport.remoteHasCoreSeed) {
+// Pull live latest state from Firebase Firestore into memory cache
+export const refreshDB = async (options?: { uid?: string | null; role?: FirebaseRole | null }): Promise<boolean> => {
+  if (options?.role) {
+    setFirestoreRoleHint(options.role);
+  }
+  const remoteReport = await hydrateAllFromFirestore(options);
+  if (!remoteReport.connected) {
     return false;
   }
   suppressRemoteSync = true;
@@ -571,7 +556,7 @@ export const refreshDB = async (): Promise<boolean> => {
     suppressRemoteSync = false;
   }
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("nightverse_db_updated", { detail: { source: "supabase" } }));
+    window.dispatchEvent(new CustomEvent("nightverse_db_updated", { detail: { source: "firebase" } }));
   }
   return true;
 };
@@ -579,7 +564,7 @@ export const refreshDB = async (): Promise<boolean> => {
 // Database API
 export const db = {
   syncNow: async (keys?: string[]): Promise<{ ok: boolean; error?: string }> => {
-    return flushSupabaseSync(keys, CACHE);
+    return flushFirestoreSync(keys, CACHE);
   },
   // Helpers
   enrich: {

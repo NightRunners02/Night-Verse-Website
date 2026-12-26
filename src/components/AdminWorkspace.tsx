@@ -67,7 +67,15 @@ import { DeleteConfirmationModal } from "./DeleteConfirmationModal.js";
 import { RoleBadge } from "./RoleBadge.js";
 import { TagAnalytics } from "./TagAnalytics.js";
 import { db } from "../lib/db.js";
-import { STORAGE_KEYS } from "../lib/supabaseSync.js";
+import { STORAGE_KEYS } from "../lib/firestoreService.js";
+import {
+  updateUserRoleInFirestore,
+  roleToFirestoreValue,
+  firestoreValueToRole,
+  formatRoleLabel,
+  ALLOWED_FIRESTORE_ROLES,
+  type FirestoreRole,
+} from "../lib/firebaseAuth.js";
 import { getBadgeIconComponent } from "../lib/badgeIcons.js";
 import { validateFaviconFile, DEFAULT_FAVICON_URL } from "../lib/favicon.js";
 import { validateLogoUrl } from "../lib/logo.js";
@@ -101,6 +109,12 @@ export const AdminWorkspace: React.FC = () => {
   // High-fidelity central Directory state (switches users accounts and paginated tags directory)
   const [directoryViewMode, setDirectoryViewMode] = useState<"users" | "tags">("users");
   const [selectedUsersForBulk, setSelectedUsersForBulk] = useState<string[]>([]);
+  const [pendingRoleSelections, setPendingRoleSelections] = useState<Record<string, FirestoreRole>>({});
+  const [roleConfirmTarget, setRoleConfirmTarget] = useState<{
+    user: User;
+    nextRole: FirestoreRole;
+  } | null>(null);
+  const [isSavingRole, setIsSavingRole] = useState(false);
   
   // Tag Catalog Paginators inside Directory & Admin
   const [adminTagPage, setAdminTagPage] = useState(1);
@@ -418,15 +432,64 @@ export const AdminWorkspace: React.FC = () => {
     }
   };
 
-  // Update User Role classification
-  const handleRoleModification = (userId: string, nextRole: string) => {
-    db.users.update(userId, { role: nextRole as any });
-    db.logs.add("USER_MOD", `${user?.username} changed role of user ${userId} to ${nextRole}`, user?.username || "SYSTEM");
+  // Update User Role classification directly in Cloud Firestore (`users/{uid}.role`)
+  // Protected by Firestore Security Rules: only `super_admin` may execute this update.
+  const handleRoleModification = async (userId: string, nextRole: string) => {
+    if (user?.role !== "SUPER_ADMIN") {
+      triggerToast(
+        "Akses Ditolak",
+        "Hanya Super Admin yang dapat mengubah role pengguna.",
+        "error"
+      );
+      return;
+    }
 
-    triggerToast("RBAC Clearance Upgraded 🔐", `User role transitioned to ${nextRole} successfully.`, "success");
-    loadAllAdminMetrics();
-    if (inspectedUser && inspectedUser.id === userId) {
-      setInspectedUser(prev => prev ? { ...prev, role: nextRole as any } : null);
+    const firestoreRoleValue = roleToFirestoreValue(nextRole);
+    setIsSavingRole(true);
+    try {
+      const res = await updateUserRoleInFirestore(userId, firestoreRoleValue);
+      if (!res.ok) {
+        triggerToast(
+          "Gagal Memperbarui Role",
+          res.error || "Perubahan role gagal disimpan ke Firestore.",
+          "error"
+        );
+        return;
+      }
+
+      const uiRole = firestoreValueToRole(firestoreRoleValue);
+      db.users.update(userId, { role: uiRole });
+      db.logs.add(
+        "USER_MOD",
+        `${user?.username} updated role of user ${userId} to ${firestoreRoleValue} in Firestore`,
+        user?.username || "SYSTEM"
+      );
+      await db.syncNow([STORAGE_KEYS.LOGS]).catch(() => undefined);
+
+      setPendingRoleSelections((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
+      triggerToast(
+        "Role Berhasil Diperbarui",
+        `Role pengguna berhasil disimpan sebagai ${formatRoleLabel(firestoreRoleValue)} di Firestore.`,
+        "success"
+      );
+      loadAllAdminMetrics();
+      if (inspectedUser && inspectedUser.id === userId) {
+        setInspectedUser((prev) => (prev ? { ...prev, role: uiRole } : null));
+      }
+      triggerDBSync();
+    } catch (err: any) {
+      triggerToast(
+        "Gagal Menyimpan Role",
+        err?.message || "Terjadi kesalahan saat memperbarui role di Firestore.",
+        "error"
+      );
+    } finally {
+      setIsSavingRole(false);
+      setRoleConfirmTarget(null);
     }
   };
 
@@ -535,7 +598,7 @@ export const AdminWorkspace: React.FC = () => {
         STORAGE_KEYS.NOTIFICATIONS
       ]);
       if (!syncRes.ok) {
-        triggerToast("Gagal Sinkronisasi Badge", syncRes.error || "Badge gagal tersimpan ke Supabase SQL.", "error");
+        triggerToast("Gagal Sinkronisasi Badge", syncRes.error || "Badge gagal tersimpan ke Firebase Firestore.", "error");
         setIsUnlockingBadge(false);
         return;
       }
@@ -579,7 +642,7 @@ export const AdminWorkspace: React.FC = () => {
       STORAGE_KEYS.LOGS
     ]);
     if (!syncRes.ok) {
-      triggerToast("Gagal Sinkronisasi", syncRes.error || "Pencabutan badge gagal disinkronkan ke SQL.", "error");
+      triggerToast("Gagal Sinkronisasi", syncRes.error || "Pencabutan badge gagal disinkronkan ke Firebase Firestore.", "error");
       return;
     }
 
@@ -638,7 +701,7 @@ export const AdminWorkspace: React.FC = () => {
       db.logs.add("BADGE_MANAGEMENT", `Super Admin @${user.username} created badge definition "${newBadge.name}" (Tier ${newBadge.tier})`, user.username);
       const syncRes = await db.syncNow([STORAGE_KEYS.BADGES, STORAGE_KEYS.LOGS]);
       if (!syncRes.ok) {
-        triggerToast("Gagal Menyimpan Badge", syncRes.error || "Badge baru gagal disimpan ke Supabase SQL.", "error");
+        triggerToast("Gagal Menyimpan Badge", syncRes.error || "Badge baru gagal disimpan ke Firebase Firestore.", "error");
         return;
       }
       triggerToast("Badge Created ✨", `Badge "${newBadge.name}" tersimpan di database secara real-time.`, "success");
@@ -1523,20 +1586,26 @@ export const AdminWorkspace: React.FC = () => {
                         )}
                       </div>
                     </th>
-                    <th className="py-3 px-2">Creator Entity</th>
-                    <th className="py-3">Current Status</th>
-                    <th className="py-3">Clearance Role</th>
-                    <th className="py-3 text-right pr-4">Platform Actionables</th>
+                    <th className="py-3 px-2">Foto</th>
+                    <th className="py-3 px-2">Nama</th>
+                    <th className="py-3 px-2">Email</th>
+                    <th className="py-3 px-2">Role</th>
+                    <th className="py-3 px-2">Status</th>
+                    <th className="py-3 text-right pr-4">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-900">
                   {filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-12 text-center text-slate-500">No match found inside active directories for query: "{userQuery}"</td>
+                      <td colSpan={7} className="py-12 text-center text-slate-500">No match found inside active directories for query: "{userQuery}"</td>
                     </tr>
                   ) : (
                     filteredUsers.map((usr) => {
                       const isUserSelected = selectedUsersForBulk.includes(usr.id);
+                      const currentFsRole = roleToFirestoreValue(usr.role);
+                      const draftFsRole = pendingRoleSelections[usr.id] ?? currentFsRole;
+                      const isRoleDirty = draftFsRole !== currentFsRole;
+                      const canEditRole = user.role === "SUPER_ADMIN" && usr.id !== user.id;
                       return (
                         <tr key={usr.id} className={`hover:bg-slate-900/20 transition-colors ${isUserSelected ? 'bg-cyan-950/10' : ''}`}>
                           <td className="py-3.5 px-2">
@@ -1554,45 +1623,71 @@ export const AdminWorkspace: React.FC = () => {
                             </div>
                           </td>
                           <td className="py-3.5 px-2">
-                            <div className="flex items-center gap-3">
-                              <img 
-                                src={usr.profile?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${usr.username}`} 
-                                className="w-8 h-8 rounded-xl object-cover border border-slate-850" 
-                                alt="usr" 
-                              />
-                              <div>
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-bold text-slate-200">@{usr.username}</span>
-                                  {usr.role === "SUPER_ADMIN" && <span className="text-[8px] bg-red-950 text-red-400 px-1.5 py-0.5 rounded font-mono font-bold">ROOT</span>}
-                                </div>
-                                <p className="text-[10px] text-slate-500">{usr.email}</p>
-                              </div>
-                            </div>
+                            <img 
+                              src={usr.profile?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${usr.username}`} 
+                              className="w-9 h-9 rounded-xl object-cover border border-slate-800" 
+                              alt={usr.username} 
+                            />
                           </td>
-                          <td className="py-3.5">
+                          <td className="py-3.5 px-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-slate-200">{usr.profile?.fullName || usr.username}</span>
+                              {usr.role === "SUPER_ADMIN" && <span className="text-[8px] bg-red-950 text-red-400 px-1.5 py-0.5 rounded font-mono font-bold">SUPER</span>}
+                            </div>
+                            <p className="text-[10px] text-slate-500 font-mono">@{usr.username}</p>
+                          </td>
+                          <td className="py-3.5 px-2">
+                            <span className="text-[11px] text-slate-300 font-mono">{usr.email || "-"}</span>
+                          </td>
+                          <td className="py-3.5 px-2">
+                            <select 
+                              value={draftFsRole}
+                              onChange={(e) => {
+                                const nextVal = e.target.value as FirestoreRole;
+                                setPendingRoleSelections((prev) => ({
+                                  ...prev,
+                                  [usr.id]: nextVal,
+                                }));
+                              }}
+                              disabled={!canEditRole}
+                              className="text-[11px] bg-slate-900 border border-slate-800 rounded-lg py-1.5 px-2.5 text-purple-300 font-mono font-semibold cursor-pointer hover:border-purple-500/40 disabled:opacity-50 disabled:cursor-not-allowed"
+                              title={
+                                user.role !== "SUPER_ADMIN"
+                                  ? "Hanya Super Admin yang dapat mengubah role"
+                                  : usr.id === user.id
+                                    ? "Tidak dapat mengubah role akun Anda sendiri dari tabel ini"
+                                    : "Pilih role baru lalu klik Simpan"
+                              }
+                            >
+                              {ALLOWED_FIRESTORE_ROLES.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-3.5 px-2">
                             <span className={`inline-block text-[9px] font-mono font-black py-0.5 px-2 rounded-full border ${
                               !usr.isSuspended 
                                 ? "bg-emerald-950/30 text-emerald-400 border-emerald-900/30" 
                                 : "bg-rose-955/35 text-rose-455 border-rose-900/30"
                             }`}>
-                              {!usr.isSuspended ? "ACTIVE" : "SUSPENDED"}
+                              {!usr.isSuspended ? "Aktif" : "Nonaktif"}
                             </span>
-                          </td>
-                          <td className="py-3.5">
-                            <select 
-                              value={usr.role}
-                              onChange={(e) => handleRoleModification(usr.id, e.target.value)}
-                              disabled={usr.id === user.id} // Cannot strip own admin credentials
-                              className="text-[10.5px] bg-slate-900 border border-slate-850 rounded-lg py-1 px-2.5 text-purple-300 font-mono font-semibold cursor-pointer hover:border-purple-500/20 disabled:opacity-50"
-                            >
-                              <option value="USER">USER</option>
-                              <option value="MODERATOR">MODERATOR</option>
-                              <option value="ADMIN">ADMIN</option>
-                              <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-                            </select>
                           </td>
                           <td className="py-3.5 text-right pr-2">
                              <div className="flex items-center justify-end gap-1.5">
+                                {canEditRole && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRoleConfirmTarget({ user: usr, nextRole: draftFsRole })}
+                                    disabled={!isRoleDirty || isSavingRole}
+                                    className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-bold uppercase tracking-wider transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                    title="Simpan perubahan role ke Firestore"
+                                  >
+                                    Simpan
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => {
                                     setInspectedUser(usr);
@@ -1602,15 +1697,6 @@ export const AdminWorkspace: React.FC = () => {
                                   title="Preview Creator Profile"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    triggerToast("Manual Record Override", "User record modification panel is currently synchronized only.", "info");
-                                  }}
-                                  className="p-1.5 bg-slate-950 border border-slate-850 rounded-lg text-cyan-400 hover:text-white hover:bg-cyan-600 transition-all"
-                                  title="Edit Creator Record"
-                                >
-                                  <Edit2 className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   onClick={() => handleUserMuteToggle(usr.id, usr.isSuspended)}
@@ -1633,6 +1719,53 @@ export const AdminWorkspace: React.FC = () => {
                 </tbody>
               </table>
 
+              {/* Confirmation Modal for Firestore Role Updates */}
+              {roleConfirmTarget && (
+                <div className="fixed inset-0 z-[9998] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+                  <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400">
+                        <ShieldAlert className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="font-space font-bold text-white text-base">
+                          Konfirmasi Perubahan Role
+                        </h4>
+                        <p className="text-xs text-slate-400">
+                          Perubahan langsung disimpan ke Cloud Firestore.
+                        </p>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Ubah role untuk <span className="font-bold text-white">{roleConfirmTarget.user.profile?.fullName || roleConfirmTarget.user.username}</span>{" "}
+                      (<span className="font-mono text-slate-400">{roleConfirmTarget.user.email}</span>) dari{" "}
+                      <span className="font-bold text-slate-200">{formatRoleLabel(roleConfirmTarget.user.role)}</span> menjadi{" "}
+                      <span className="font-bold text-purple-400">{formatRoleLabel(roleConfirmTarget.nextRole)}</span>?
+                    </p>
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setRoleConfirmTarget(null)}
+                        disabled={isSavingRole}
+                        className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:bg-slate-800 transition-all cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRoleModification(roleConfirmTarget.user.id, roleConfirmTarget.nextRole)
+                        }
+                        disabled={isSavingRole}
+                        className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-xs font-bold text-white transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        {isSavingRole ? "Menyimpan..." : "Ya, Simpan Role"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {selectedUsersForBulk.length > 0 && (
                 <div className="mt-6 flex items-center justify-between p-4 bg-slate-900/50 border border-slate-800 rounded-2xl animate-in fade-in slide-in-from-bottom duration-300">
                    <div className="flex items-center gap-3">
@@ -1641,23 +1774,26 @@ export const AdminWorkspace: React.FC = () => {
                       </span>
                    </div>
                       <div className="flex items-center gap-3">
-                        <button
-                          onClick={async () => {
-                            if (selectedUsersForBulk.length === 0 || !token) return;
-                            try {
-                              for (const id of selectedUsersForBulk) {
-                                await handleRoleModification(id, "MODERATOR");
+                        {user.role === "SUPER_ADMIN" && (
+                          <button
+                            onClick={async () => {
+                              if (selectedUsersForBulk.length === 0 || !token) return;
+                              try {
+                                for (const id of selectedUsersForBulk) {
+                                  if (id !== user.id) {
+                                    await handleRoleModification(id, "admin");
+                                  }
+                                }
+                                setSelectedUsersForBulk([]);
+                              } catch {
+                                triggerToast("Batch Error", "Failed some user promotions", "error");
                               }
-                              triggerToast("Batch Promotion", `Successfully promoted ${selectedUsersForBulk.length} users to MODERATOR role`, "success");
-                              setSelectedUsersForBulk([]);
-                            } catch (err) {
-                              triggerToast("Batch Error", "Failed some user promotions", "error");
-                            }
-                          }}
-                          className="py-1.5 px-4 bg-purple-650 hover:bg-purple-600 text-white rounded-xl text-[10px] font-bold uppercase transition-all"
-                        >
-                          Promote to Moderator
-                        </button>
+                            }}
+                            className="py-1.5 px-4 bg-purple-650 hover:bg-purple-600 text-white rounded-xl text-[10px] font-bold uppercase transition-all"
+                          >
+                            Promote to Admin
+                          </button>
+                        )}
                         {!confirmBatchSuspend ? (
                           <button
                             onClick={() => {

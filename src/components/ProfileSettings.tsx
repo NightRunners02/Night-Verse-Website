@@ -61,7 +61,7 @@ import {
 } from "lucide-react";
 import { useAppState } from "../context/AppState.js";
 import { db } from "../lib/db.js";
-import { STORAGE_KEYS } from "../lib/supabaseSync.js";
+import { STORAGE_KEYS } from "../lib/firestoreService.js";
 import { compressImageFile } from "../lib/imageUtils.js";
 import { getBadgeIconComponent } from "../lib/badgeIcons.js";
 import { motion, AnimatePresence } from "motion/react";
@@ -771,7 +771,7 @@ const EditProfilePanel: React.FC<EditProfilePanelProps> = ({ onBack, onPreviewDr
     const updatedProfile = buildCleanProfile();
 
     try {
-      // Persist to Memory Cache + Propagate to Supabase SQL immediately
+      // Persist to Memory Cache + Propagate to Firebase Firestore immediately
       db.users.update(user.id, {
         username: trimmedUsername,
         profile: updatedProfile
@@ -785,7 +785,7 @@ const EditProfilePanel: React.FC<EditProfilePanelProps> = ({ onBack, onPreviewDr
       ]);
 
       if (!syncRes.ok) {
-        triggerToast("Gagal Menyimpan ke Database", syncRes.error || "Perubahan profil gagal dikirim ke Supabase SQL.", "error");
+        triggerToast("Gagal Menyimpan ke Database", syncRes.error || "Perubahan profil gagal dikirim ke Firebase Firestore.", "error");
         setIsSaving(false);
         return;
       }
