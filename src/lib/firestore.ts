@@ -9,8 +9,7 @@ import {
   QueryDocumentSnapshot,
   DocumentData,
 } from "firebase/firestore";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
-import { firestoreDb, storage, handleFirestoreError, OperationType } from "./firebase.js";
+import { firestoreDb, handleFirestoreError, OperationType } from "./firebase.js";
 
 export const COLLECTIONS = {
   USERS: "users",
@@ -37,6 +36,7 @@ export const COLLECTIONS = {
   CHANGELOGS: "changelogs",
   SUPPORT_TICKETS: "support_tickets",
   TICKET_MESSAGES: "ticket_messages",
+  MEDIA_ASSETS: "media_assets",
 } as const;
 
 export const SITE_SETTINGS_DOC_ID = "global";
@@ -106,14 +106,4 @@ export async function fetchPaginatedCollection<T = DocumentData>(
     handleFirestoreError(err, OperationType.LIST, collectionName);
     return { items: [], lastDoc: null };
   }
-}
-
-export async function uploadMediaToFirebaseStorage(
-  path: string,
-  file: Blob | File,
-  contentType?: string
-): Promise<string> {
-  const storageRef = ref(storage, path);
-  await uploadBytes(storageRef, file, contentType ? { contentType } : undefined);
-  return getDownloadURL(storageRef);
 }

@@ -205,7 +205,7 @@ const TrendingCard: React.FC<TrendingCardProps> = ({ item, onSelect }) => {
 };
 
 export const LandingPage: React.FC = () => {
-  const { navigateTo, setFocusedContent, systemSettings } = useAppState();
+  const { navigateTo, setFocusedContent, systemSettings, dbActionCount } = useAppState();
   
   // Real stats data trackers
   const [stats, setStats] = useState({ users: 0, photos: 0, videos: 0, blogs: 0, tags: 0 });
@@ -239,21 +239,9 @@ export const LandingPage: React.FC = () => {
       photos: allPhotos.length,
       videos: allVideos.length,
       tags: allTags.length,
-      users: allUsers.length || 48
+      users: allUsers.length
     });
-  }, []);
-
-  // Set real numbers derived from lists
-  useEffect(() => {
-    if (blogs.length || photos.length || videos.length) {
-      setStats((prev) => ({
-        ...prev,
-        blogs: blogs.length || 8,
-        photos: photos.length || 12,
-        videos: videos.length || 6,
-      }));
-    }
-  }, [blogs, photos, videos]);
+  }, [dbActionCount]);
 
   // Rolling counter numbers increments simulation
   const [counts, setCounts] = useState({ users: 0, photos: 0, videos: 0, blogs: 0, tags: 0 });
@@ -266,11 +254,11 @@ export const LandingPage: React.FC = () => {
     const timer = setInterval(() => {
       step++;
       setCounts({
-        users: Math.min(stats.users, Math.floor((stats.users / steps) * step)) || 25,
-        photos: Math.min(stats.photos, Math.floor((stats.photos / steps) * step)) || 14,
-        videos: Math.min(stats.videos, Math.floor((stats.videos / steps) * step)) || 8,
-        blogs: Math.min(stats.blogs, Math.floor((stats.blogs / steps) * step)) || 11,
-        tags: Math.min(stats.tags, Math.floor((stats.tags / steps) * step)) || 8,
+        users: Math.min(stats.users, Math.floor((stats.users / steps) * step)),
+        photos: Math.min(stats.photos, Math.floor((stats.photos / steps) * step)),
+        videos: Math.min(stats.videos, Math.floor((stats.videos / steps) * step)),
+        blogs: Math.min(stats.blogs, Math.floor((stats.blogs / steps) * step)),
+        tags: Math.min(stats.tags, Math.floor((stats.tags / steps) * step)),
       });
 
       if (step >= steps) {
@@ -670,7 +658,7 @@ export const LandingPage: React.FC = () => {
       <footer className="bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-900 py-16 px-6 relative z-10">
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-12 mb-16 text-slate-600 dark:text-slate-400">
           
-          <div className="md:col-span-1.5">
+          <div className="md:col-span-2">
             <h4 className="text-slate-900 dark:text-slate-100 font-extrabold tracking-wider uppercase font-space text-lg mb-4">{systemSettings?.websiteName || "NIGHTVERSE"}</h4>
             <p className="text-xs leading-relaxed max-w-sm mb-6">
               {systemSettings?.seoDescription || "NightVerse is a premium cyberspace sandbox created with next-generation aesthetics to empower the worldwide developer and design artist."}

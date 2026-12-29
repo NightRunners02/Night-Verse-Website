@@ -180,7 +180,10 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "videoId": { "type": "string" },
         "userId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "ownerUsername": { "type": "string" },
         "authorName": { "type": "string" },
         "authorAvatar": { "type": "string" },
         "title": { "type": "string" },
@@ -189,9 +192,16 @@
         "content": { "type": "string" },
         "sourceType": { "type": "string" },
         "url": { "type": "string" },
+        "downloadURL": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "thumbnailStoragePath": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "mediaAssetId": { "type": "string" },
         "videoUrls": { "type": "array", "items": { "type": "string" } },
         "mediaUrls": { "type": "array", "items": { "type": "string" } },
         "renditions": { "type": "array" },
+        "availableQualities": { "type": "array", "items": { "type": "string" } },
         "thumbnail": { "type": "string" },
         "thumbnailUrl": { "type": "string" },
         "duration": { "type": "number" },
@@ -200,7 +210,9 @@
         "codec": { "type": "string" },
         "frameRate": { "type": "number" },
         "fileSize": { "type": "number" },
-        "processingStatus": { "type": "string", "enum": ["UPLOADING", "PROCESSING", "COMPLETED", "FAILED"] },
+        "processingStatus": { "type": "string", "enum": ["PREPARING", "UPLOADING", "PROCESSING", "COMPLETED", "FAILED", "DELETING", "DELETE_FAILED"] },
+        "uploadStatus": { "type": "string", "enum": ["PREPARING", "UPLOADING", "PROCESSING", "COMPLETED", "FAILED", "DELETING", "DELETE_FAILED"] },
+        "deleteError": { "type": "string" },
         "isExternal": { "type": "boolean" },
         "externalProvider": { "type": "string" },
         "embedUrl": { "type": "string" },
@@ -543,6 +555,52 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ticketId", "senderId", "message", "createdAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Reusable uploaded file record backed by chunked Bytes documents in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "ownerUsername": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "downloadURL": { "type": "string" },
+        "thumbnailURL": { "type": "string" },
+        "thumbnailStoragePath": { "type": "string" },
+        "fileName": { "type": "string" },
+        "fileSize": { "type": "number" },
+        "mimeType": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["video", "image", "thumbnail"] },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "chunkCount": { "type": "integer" },
+        "chunkSize": { "type": "integer" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "resolution": { "type": "string" },
+        "aspectRatio": { "type": "string" },
+        "duration": { "type": "number" },
+        "fingerprint": { "type": "string" },
+        "uploadStatus": { "type": "string", "enum": ["PREPARING", "UPLOADING", "PROCESSING", "COMPLETED", "FAILED", "DELETING", "DELETE_FAILED"] },
+        "deleteError": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "storagePath", "downloadURL", "fileName", "fileSize", "mimeType", "mediaType", "createdAt", "updatedAt"]
+    },
+    "MediaChunk": {
+      "title": "MediaChunk",
+      "description": "512 KiB binary Bytes chunk document stored under media_assets/{assetId}/chunks.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "chunkIndex": { "type": "integer" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "data": { "type": "string", "description": "Firestore native Bytes payload (<= 600 KB)" }
+      },
+      "required": ["ownerId", "visibility", "chunkIndex", "mimeType", "sizeBytes", "data"]
     }
   },
   "firestore": {
@@ -571,6 +629,8 @@
     "/doc_revisions/{revId}": { "schema": { "$ref": "#/entities/DocRevision" }, "description": "Documentation revisions." },
     "/changelogs/{changelogId}": { "schema": { "$ref": "#/entities/Changelog" }, "description": "Platform release changelogs." },
     "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "User support tickets." },
-    "/ticket_messages/{messageId}": { "schema": { "$ref": "#/entities/TicketMessage" }, "description": "Support ticket replies." }
+    "/ticket_messages/{messageId}": { "schema": { "$ref": "#/entities/TicketMessage" }, "description": "Support ticket replies." },
+    "/media_assets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Reusable Media Library metadata records in Cloud Firestore." },
+    "/media_assets/{assetId}/chunks/{chunkId}": { "schema": { "$ref": "#/entities/MediaChunk" }, "description": "512 KiB native Bytes binary chunks for uploaded media files." }
   }
 }

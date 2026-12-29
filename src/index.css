@@ -1,5 +1,44 @@
 @import "tailwindcss";
 
+@theme {
+  --color-cyan-404: #22d3ee;
+  --color-cyan-405: #06b6d4;
+  --color-cyan-955: #062836;
+  --color-emerald-505: #10b981;
+  --color-emerald-955: #02251c;
+  --color-indigo-350: #93a4fd;
+  --color-indigo-405: #7c8cf8;
+  --color-indigo-550: #585bf1;
+  --color-indigo-650: #463ee0;
+  --color-orange-450: #f98026;
+  --color-purple-450: #b36df9;
+  --color-purple-650: #872ad9;
+  --color-rose-450: #f85772;
+  --color-rose-451: #f85772;
+  --color-rose-455: #f7526e;
+  --color-rose-550: #eb2c52;
+  --color-rose-650: #cf1842;
+  --color-rose-850: #7f122f;
+  --color-rose-955: #3d0614;
+  --color-slate-202: #e2e8f0;
+  --color-slate-205: #dfe6ef;
+  --color-slate-250: #d5deea;
+  --color-slate-305: #c3cedd;
+  --color-slate-350: #aebbc9;
+  --color-slate-405: #91a0b5;
+  --color-slate-450: #7c8ca3;
+  --color-slate-505: #617187;
+  --color-slate-550: #57677d;
+  --color-slate-555: #536379;
+  --color-slate-650: #3d4b60;
+  --color-slate-750: #293548;
+  --color-slate-850: #172033;
+  --color-slate-855: #151e30;
+  --color-slate-905: #0c1324;
+  --color-slate-909: #0a1020;
+  --color-slate-955: #01040d;
+}
+
 @layer utilities {
   .custom-scrollbar::-webkit-scrollbar {
     width: 6px;
@@ -21,4 +60,6 @@ html, body, #root {
   overflow-y: auto !important;
   min-height: 100vh;
   scroll-behavior: smooth;
+  background-color: #020617;
+  color: #f1f5f9;
 }

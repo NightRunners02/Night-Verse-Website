@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import {
   Compass, Activity, PlusSquare, Tags, User, ShieldAlert, BadgeCheck, ListCollapse, ShieldCheck,
   LogOut, Bell, Search, Sun, Moon, Sparkles, CheckCheck, Play, Users, Shield, Settings, AlertTriangle,
-  Menu, X, ArrowRight, BookOpen
+  Menu, X, ArrowRight, BookOpen, FolderOpen
 } from "lucide-react";
 import { useAppState } from "../context/AppState.js";
 import { Role } from "../types.js";
@@ -105,6 +105,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children }) =>
     { label: "Explore Feed", tab: "explore", icon: Compass, glow: false },
     { label: "Creator Directory", tab: "user-directory", icon: Users, glow: false },
     { label: "Create Work", tab: "creator", icon: PlusSquare, glow: true },
+    { label: "Media Library", tab: "media", icon: FolderOpen, glow: false },
     { label: "Tags Directory", tab: "tags", icon: Tags, glow: false },
     { label: "Profile Settings", tab: "profile-settings", icon: Settings, glow: false },
     { label: "Notifications", tab: "notifications", icon: Bell, glow: false },

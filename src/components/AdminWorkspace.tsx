@@ -60,6 +60,7 @@ import {
   BellRing,
   BellOff
 } from "lucide-react";
+import { ResolvedImg, ResolvedVideoThumb } from "./ResolvedMedia.js";
 import { useAppState } from "../context/AppState.js";
 import type { User, SystemSettings, BadgeDefinition, UserBadgeAward, BadgeCategory, SupportTicket, TicketMessage } from "../types.js";
 import { motion } from "motion/react";
@@ -68,6 +69,7 @@ import { RoleBadge } from "./RoleBadge.js";
 import { TagAnalytics } from "./TagAnalytics.js";
 import { db } from "../lib/db.js";
 import { STORAGE_KEYS } from "../lib/firestoreService.js";
+import { deleteVideoPermanently } from "../lib/storageService.js";
 import {
   updateUserRoleInFirestore,
   roleToFirestoreValue,
@@ -404,15 +406,37 @@ export const AdminWorkspace: React.FC = () => {
     loadAllAdminMetrics();
   };
 
-  // Delete content completely
-  const handleDeleteContent = (id: string, type: string) => {
-    if (type.toLowerCase() === "blog") db.blogs.delete(id);
-    else if (type.toLowerCase() === "photo") db.photos.delete(id);
-    else if (type.toLowerCase() === "video") db.videos.delete(id);
+  // Delete content completely (Cloud Firestore binary chunks + metadata for videos)
+  const handleDeleteContent = async (id: string, type: string) => {
+    const normalizedType = type.toLowerCase();
+    if (normalizedType === "video") {
+      const targetVideo = db.videos.get(id);
+      if (targetVideo && user) {
+        const res = await deleteVideoPermanently({
+          video: targetVideo,
+          currentUser: user,
+          isStaff: user.role === "ADMIN" || user.role === "SUPER_ADMIN",
+        });
+        if (!res.ok) {
+          triggerToast(
+            "Penghapusan Video Gagal",
+            res.error || "File video gagal dihapus dari Cloud Firestore.",
+            "error"
+          );
+          loadAllAdminMetrics();
+          return;
+        }
+      }
+      db.videos.delete(id);
+    } else if (normalizedType === "blog") {
+      db.blogs.delete(id);
+    } else if (normalizedType === "photo") {
+      db.photos.delete(id);
+    }
 
     db.logs.add("DELETE_CONTENT", `${user?.username} purged ${type} ${id}`, user?.username || "SYSTEM");
 
-    triggerToast("Content Deleted", "Asset successfully purged from system.", "success");
+    triggerToast("Content Deleted", "Asset dan file terkait berhasil dihapus permanen.", "success");
     loadAllAdminMetrics();
   };
 
@@ -929,8 +953,26 @@ export const AdminWorkspace: React.FC = () => {
   };
 
   const handleSaveWorkspaceSettings = async () => {
-    const { faviconUrl: _omitUrl, faviconUpdatedAt: _omitUpdatedAt, ...coreSettings } = localSettings;
-    const saved = await saveSystemSettings(coreSettings);
+    const {
+      faviconUrl: _omitUrl,
+      faviconUpdatedAt: _omitUpdatedAt,
+      mediaApproval,
+      ...restSettings
+    } = localSettings;
+    const clampedMaxImage = Math.min(15, Math.max(1, Math.round(Number(restSettings.maxImageSizeMB) || 5)));
+    const clampedMaxVideo = Math.min(30, Math.max(1, Math.round(Number(restSettings.maxVideoSizeMB) || 25)));
+    const payload: Partial<SystemSettings> = {
+      ...restSettings,
+      maxImageSizeMB: clampedMaxImage,
+      maxVideoSizeMB: clampedMaxVideo,
+      ...(user?.role === "SUPER_ADMIN" ? { mediaApproval } : {}),
+    };
+    setLocalSettings((prev) => ({
+      ...prev,
+      maxImageSizeMB: clampedMaxImage,
+      maxVideoSizeMB: clampedMaxVideo,
+    }));
+    const saved = await saveSystemSettings(payload);
     if (saved) {
       loadAllAdminMetrics();
     }
@@ -2015,7 +2057,7 @@ export const AdminWorkspace: React.FC = () => {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {filteredPendingPhotos.map(p => (
                         <div key={p.id} className="p-4 bg-slate-900/30 border border-slate-850 rounded-2xl flex gap-4">
-                          <img src={p.url || null} className="w-24 h-24 rounded-xl object-cover bg-slate-900 flex-shrink-0" alt="pending portfolio photography" />
+                          <ResolvedImg src={p.url || null} className="w-24 h-24 rounded-xl object-cover bg-slate-900 flex-shrink-0" alt="pending portfolio photography" />
                           <div className="flex-1 min-w-0 flex flex-col justify-between">
                             <div>
                               <h4 className="font-extrabold text-sm text-slate-200 truncate">{p.title}</h4>
@@ -2058,9 +2100,9 @@ export const AdminWorkspace: React.FC = () => {
                         <div key={v.id} className="p-4 bg-slate-900/30 border border-slate-850 rounded-2xl flex gap-4">
                           <div className="w-24 h-20 bg-slate-900 rounded-xl overflow-hidden relative flex-shrink-0 border border-slate-800">
                             {v.thumbnailUrl ? (
-                              <img src={v.thumbnailUrl} className="w-full h-full object-cover opacity-70" alt="reel thumbnail" />
+                              <ResolvedImg src={v.thumbnailUrl} className="w-full h-full object-cover opacity-70" alt="reel thumbnail" />
                             ) : v.sourceType !== "EMBED" && v.url ? (
-                              <video src={v.url} muted playsInline preload="metadata" className="w-full h-full object-cover opacity-70" />
+                              <ResolvedVideoThumb src={v.url} className="w-full h-full object-cover opacity-70" />
                             ) : (
                               <div className="w-full h-full bg-gradient-to-br from-slate-900 to-purple-950/40" />
                             )}
@@ -2605,7 +2647,7 @@ export const AdminWorkspace: React.FC = () => {
                               <span className="text-cyan-400">PHOTO EXHIBIT</span>
                               <span>@{photo.creatorUsername || "artist"}</span>
                             </div>
-                            <img src={photo.url || null} className="w-full h-24 object-cover border border-slate-909 rounded-lg mt-1" alt="preview" referrerPolicy="no-referrer" />
+                            <ResolvedImg src={photo.url || null} className="w-full h-24 object-cover border border-slate-909 rounded-lg mt-1" alt="preview" referrerPolicy="no-referrer" />
                             <h6 className="font-bold text-slate-202 text-xs truncate mt-2">{photo.title || "Untitled Masterpiece"}</h6>
                           </div>
                           
@@ -4067,23 +4109,59 @@ export const AdminWorkspace: React.FC = () => {
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="text-[10.5px] font-mono text-slate-450 block">Max Image limit (MB)</label>
+                    <label className="text-[10.5px] font-mono text-slate-450 block">Max Image limit (MB) • 1–15</label>
                     <input 
                       type="number"
-                      value={localSettings.maxImageSizeMB || ""}
-                      onChange={(e) => setLocalSettings(prev => ({ ...prev, maxImageSizeMB: Number(e.target.value) }))}
+                      min={1}
+                      max={15}
+                      value={localSettings.maxImageSizeMB ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setLocalSettings(prev => ({
+                          ...prev,
+                          maxImageSizeMB: raw === "" ? 5 : Math.min(15, Math.max(1, Math.round(Number(raw) || 1))),
+                        }));
+                      }}
                       className="w-full bg-slate-900 border border-slate-850 rounded-xl py-3 px-4 text-slate-200 focus:outline-none focus:border-cyan-400 font-mono"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-[10.5px] font-mono text-slate-450 block">Max Video size limits (MB)</label>
+                    <label className="text-[10.5px] font-mono text-slate-450 block">Max Video size limits (MB) • 1–30</label>
                     <input 
                       type="number"
-                      value={localSettings.maxVideoSizeMB || ""}
-                      onChange={(e) => setLocalSettings(prev => ({ ...prev, maxVideoSizeMB: Number(e.target.value) }))}
+                      min={1}
+                      max={30}
+                      value={localSettings.maxVideoSizeMB ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setLocalSettings(prev => ({
+                          ...prev,
+                          maxVideoSizeMB: raw === "" ? 25 : Math.min(30, Math.max(1, Math.round(Number(raw) || 1))),
+                        }));
+                      }}
                       className="w-full bg-slate-900 border border-slate-850 rounded-xl py-3 px-4 text-slate-200 focus:outline-none focus:border-cyan-400 font-mono"
                     />
                   </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10.5px] font-mono text-slate-450 block">Allowed Media Formats (pisahkan dengan koma)</label>
+                  <input
+                    type="text"
+                    value={(localSettings.allowedFormats || []).join(", ")}
+                    onChange={(e) => {
+                      const next = e.target.value
+                        .split(",")
+                        .map((f) => f.trim().toLowerCase().replace(/^\./, ""))
+                        .filter(Boolean);
+                      setLocalSettings(prev => ({ ...prev, allowedFormats: next }));
+                    }}
+                    placeholder="jpg, jpeg, png, webp, gif, mp4, webm, mov, m4v"
+                    className="w-full bg-slate-900 border border-slate-850 rounded-xl py-3 px-4 text-slate-200 focus:outline-none focus:border-cyan-400 font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-slate-500 font-sans">
+                    Perubahan batas ukuran & format langsung tersinkron ke Firestore saat disimpan dan berlaku di Media Library & Create Blog.
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -4732,7 +4810,7 @@ export const AdminWorkspace: React.FC = () => {
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                       {allPhotos.filter(p => p.tags && p.tags.map((t: string) => t.toLowerCase()).includes(previewTag.name.toLowerCase())).map(p => (
                         <div key={p.id} className="relative aspect-square rounded-xl overflow-hidden border border-slate-800 group">
-                          <img src={p.url || undefined} className="w-full h-full object-cover" alt="asset" />
+                          <ResolvedImg src={p.url || undefined} className="w-full h-full object-cover" alt="asset" />
                           <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950 to-transparent">
                             <p className="text-[10px] font-bold text-white truncate">{p.title}</p>
                           </div>

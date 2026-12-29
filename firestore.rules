@@ -79,10 +79,35 @@ service cloud.firestore {
         get(/databases/$(database)/documents/site_settings/global).data.mediaApproval[contentKey] == true;
     }
 
+    function isValidUploadStatus(s) {
+      return s in ['PREPARING', 'UPLOADING', 'PROCESSING', 'COMPLETED', 'FAILED', 'DELETING', 'DELETE_FAILED'];
+    }
+
+    function effectiveMaxImageBytes() {
+      return exists(/databases/$(database)/documents/site_settings/global) &&
+        ('maxImageSizeMB' in get(/databases/$(database)/documents/site_settings/global).data) &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB is number &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB >= 1 &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB <= 15
+        ? get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB * 1048576
+        : 5242880;
+    }
+
+    function effectiveMaxVideoBytes() {
+      return exists(/databases/$(database)/documents/site_settings/global) &&
+        ('maxVideoSizeMB' in get(/databases/$(database)/documents/site_settings/global).data) &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB is number &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB >= 1 &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB <= 30
+        ? get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB * 1048576
+        : 26214400;
+    }
+
     function isValidContentCreate(data, contentKey) {
       return isStr(data.id, 1, 128) &&
         isStr(data.userId, 1, 128) &&
         (data.userId == request.auth.uid || isAdmin()) &&
+        (!('ownerId' in data) || data.ownerId == null || data.ownerId == data.userId) &&
         isStr(data.title, 1, 300) &&
         data.visibility in ['public', 'private'] &&
         data.engagement in ['open', 'muted'] &&
@@ -93,15 +118,29 @@ service cloud.firestore {
         isOptStr(data, 'thumbnailUrl', 400000) &&
         isOptStr(data, 'authorName', 120) &&
         isOptStr(data, 'authorAvatar', 200000) &&
+        isOptStr(data, 'videoId', 128) &&
+        isOptStr(data, 'ownerUsername', 120) &&
+        isOptStr(data, 'storagePath', 512) &&
+        isOptStr(data, 'downloadURL', 2048) &&
+        isOptStr(data, 'thumbnailStoragePath', 512) &&
+        isOptStr(data, 'fileName', 200) &&
+        isOptStr(data, 'mimeType', 100) &&
+        isOptStr(data, 'mediaAssetId', 128) &&
+        isOptStr(data, 'deleteError', 1000) &&
+        (!('uploadStatus' in data) || data.uploadStatus == null || isValidUploadStatus(data.uploadStatus)) &&
+        (!('processingStatus' in data) || data.processingStatus == null || isValidUploadStatus(data.processingStatus)) &&
         isOptList(data, 'tags', 30) &&
         isOptList(data, 'mediaUrls', 25) &&
         isOptList(data, 'videoUrls', 20) &&
+        isOptList(data, 'availableQualities', 12) &&
         isOptList(data, 'likedBy', 500) &&
         isOptList(data, 'favoritedBy', 500) &&
         isOptList(data, 'bookmarkedBy', 500) &&
         isOptList(data, 'comments', 200) &&
         isOptNum(data, 'views') &&
         isOptNum(data, 'likesCount') &&
+        isOptNum(data, 'fileSize') &&
+        isOptNum(data, 'duration') &&
         isOptStr(data, 'createdAt', 64) &&
         isOptStr(data, 'updatedAt', 64) &&
         (
@@ -117,6 +156,7 @@ service cloud.firestore {
       let existing = resource.data;
       return isStr(data.title, 1, 300) &&
         data.userId == existing.userId &&
+        (!('ownerId' in existing) || !('ownerId' in data) || data.ownerId == existing.ownerId) &&
         data.visibility in ['public', 'private'] &&
         data.engagement in ['open', 'muted'] &&
         isValidStatus(data.approvalStatus) &&
@@ -125,9 +165,18 @@ service cloud.firestore {
         isOptStr(data, 'thumbnail', 400000) &&
         isOptStr(data, 'thumbnailUrl', 400000) &&
         isOptStr(data, 'authorAvatar', 200000) &&
+        isOptStr(data, 'storagePath', 512) &&
+        isOptStr(data, 'downloadURL', 2048) &&
+        isOptStr(data, 'thumbnailStoragePath', 512) &&
+        isOptStr(data, 'fileName', 200) &&
+        isOptStr(data, 'mimeType', 100) &&
+        isOptStr(data, 'deleteError', 1000) &&
+        (!('uploadStatus' in data) || data.uploadStatus == null || isValidUploadStatus(data.uploadStatus)) &&
+        (!('processingStatus' in data) || data.processingStatus == null || isValidUploadStatus(data.processingStatus)) &&
         isOptList(data, 'tags', 30) &&
         isOptList(data, 'videoUrls', 20) &&
         isOptList(data, 'mediaUrls', 25) &&
+        isOptList(data, 'availableQualities', 12) &&
         (
           isModeratorOrAbove() ||
           (
@@ -248,12 +297,18 @@ service cloud.firestore {
         isStr(request.resource.data.websiteName, 1, 120) &&
         isStr(request.resource.data.logoText, 1, 80) &&
         isOptStr(request.resource.data, 'logoUrl', 400000) &&
-        isOptStr(request.resource.data, 'faviconUrl', 400000);
+        isOptStr(request.resource.data, 'faviconUrl', 400000) &&
+        (!('maxImageSizeMB' in request.resource.data) || (request.resource.data.maxImageSizeMB is number && request.resource.data.maxImageSizeMB >= 1 && request.resource.data.maxImageSizeMB <= 15)) &&
+        (!('maxVideoSizeMB' in request.resource.data) || (request.resource.data.maxVideoSizeMB is number && request.resource.data.maxVideoSizeMB >= 1 && request.resource.data.maxVideoSizeMB <= 30)) &&
+        isOptList(request.resource.data, 'allowedFormats', 30);
       allow update: if isValidId(settingId) && isAdmin() &&
         isStr(request.resource.data.websiteName, 1, 120) &&
         isStr(request.resource.data.logoText, 1, 80) &&
         isOptStr(request.resource.data, 'logoUrl', 400000) &&
         isOptStr(request.resource.data, 'faviconUrl', 400000) &&
+        (!('maxImageSizeMB' in request.resource.data) || (request.resource.data.maxImageSizeMB is number && request.resource.data.maxImageSizeMB >= 1 && request.resource.data.maxImageSizeMB <= 15)) &&
+        (!('maxVideoSizeMB' in request.resource.data) || (request.resource.data.maxVideoSizeMB is number && request.resource.data.maxVideoSizeMB >= 1 && request.resource.data.maxVideoSizeMB <= 30)) &&
+        isOptList(request.resource.data, 'allowedFormats', 30) &&
         (
           isSuperAdmin() ||
           request.resource.data.mediaApproval == resource.data.mediaApproval
@@ -424,7 +479,7 @@ service cloud.firestore {
         (
           request.resource.data.name == resource.data.name &&
           request.resource.data.status == resource.data.status &&
-          request.resource.data.isBanned == resource.data.isBanned
+          (!('isBanned' in resource.data) || request.resource.data.isBanned == resource.data.isBanned)
         )
       );
       allow delete: if isValidId(tagId) && isModeratorOrAbove();
@@ -504,8 +559,8 @@ service cloud.firestore {
         (
           isOwner(resource.data.userId) &&
           request.resource.data.userId == resource.data.userId &&
-          request.resource.data.assignedStaffId == resource.data.assignedStaffId &&
-          request.resource.data.assignedStaffName == resource.data.assignedStaffName
+          (!('assignedStaffId' in resource.data) || request.resource.data.assignedStaffId == resource.data.assignedStaffId) &&
+          (!('assignedStaffName' in resource.data) || request.resource.data.assignedStaffName == resource.data.assignedStaffName)
         )
       );
       allow delete: if isValidId(ticketId) && isAdmin();
@@ -533,6 +588,83 @@ service cloud.firestore {
         isStr(request.resource.data.ticketId, 1, 128) &&
         isStr(request.resource.data.message, 1, 5000);
       allow update, delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 17. Media Library Assets & Chunked Binary Storage (Cloud Firestore)
+    // =========================================================================
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId) && (
+        resource.data.visibility == 'public' ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'public' ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin();
+      allow create: if isValidId(assetId) && isVerified() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isStr(request.resource.data.storagePath, 5, 512) &&
+        request.resource.data.storagePath.matches('^firestore://media_assets/' + assetId + '/chunks$') &&
+        isStr(request.resource.data.downloadURL, 8, 2048) &&
+        request.resource.data.downloadURL.matches('^firestore-media://' + assetId + '$') &&
+        isStr(request.resource.data.fileName, 1, 200) &&
+        isStr(request.resource.data.mimeType, 3, 120) &&
+        request.resource.data.mediaType in ['video', 'image', 'thumbnail'] &&
+        (!('visibility' in request.resource.data) || request.resource.data.visibility in ['public', 'private']) &&
+        request.resource.data.fileSize is number &&
+        request.resource.data.fileSize > 0 &&
+        (
+          (request.resource.data.mediaType == 'video' && request.resource.data.fileSize <= effectiveMaxVideoBytes()) ||
+          (request.resource.data.mediaType != 'video' && request.resource.data.fileSize <= effectiveMaxImageBytes())
+        ) &&
+        (!('chunkCount' in request.resource.data) || (request.resource.data.chunkCount is int && request.resource.data.chunkCount >= 1 && request.resource.data.chunkCount <= 64)) &&
+        (!('chunkSize' in request.resource.data) || (request.resource.data.chunkSize is int && request.resource.data.chunkSize >= 1 && request.resource.data.chunkSize <= 600000)) &&
+        (!('uploadStatus' in request.resource.data) || isValidUploadStatus(request.resource.data.uploadStatus));
+      allow update: if isValidId(assetId) && isVerified() &&
+        (isOwner(resource.data.ownerId) || isAdmin()) &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.storagePath == resource.data.storagePath &&
+        (!('visibility' in request.resource.data) || request.resource.data.visibility in ['public', 'private']) &&
+        (!('uploadStatus' in request.resource.data) || isValidUploadStatus(request.resource.data.uploadStatus)) &&
+        isOptStr(request.resource.data, 'thumbnailURL', 2048) &&
+        isOptStr(request.resource.data, 'thumbnailStoragePath', 512);
+      allow delete: if isValidId(assetId) && isVerified() &&
+        (isOwner(resource.data.ownerId) || isAdmin());
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(assetId) && isValidId(chunkId) && (
+          resource.data.visibility == 'public' ||
+          (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+          isAdmin()
+        );
+        allow list: if resource.data.visibility == 'public' ||
+          (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+          isAdmin();
+        allow create: if isValidId(assetId) && isValidId(chunkId) && isVerified() &&
+          request.resource.data.ownerId == request.auth.uid &&
+          request.resource.data.visibility in ['public', 'private'] &&
+          request.resource.data.chunkIndex is int &&
+          request.resource.data.chunkIndex >= 0 &&
+          request.resource.data.chunkIndex < 64 &&
+          isStr(request.resource.data.mimeType, 3, 120) &&
+          request.resource.data.data is bytes &&
+          request.resource.data.data.size() > 0 &&
+          request.resource.data.data.size() <= 600000 &&
+          request.resource.data.sizeBytes is int &&
+          request.resource.data.sizeBytes == request.resource.data.data.size();
+        allow update: if isValidId(assetId) && isValidId(chunkId) && isVerified() &&
+          isOwner(resource.data.ownerId) &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.chunkIndex == resource.data.chunkIndex &&
+          request.resource.data.visibility in ['public', 'private'] &&
+          request.resource.data.data is bytes &&
+          request.resource.data.data.size() > 0 &&
+          request.resource.data.data.size() <= 600000 &&
+          request.resource.data.sizeBytes == request.resource.data.data.size();
+        allow delete: if isValidId(assetId) && isValidId(chunkId) && isVerified() &&
+          (isOwner(resource.data.ownerId) || isAdmin());
+      }
     }
   }
 }

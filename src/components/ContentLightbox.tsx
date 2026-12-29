@@ -5,6 +5,8 @@ import { motion, AnimatePresence } from "motion/react";
 import { db, DEFAULT_FEATURED_VIDEOS } from "../lib/db.js";
 import { getAspectRatioClass } from "./ContentCreator.js";
 import { RoleBadge, BadgeType } from "./RoleBadge.js";
+import { VideoPlayer, VideoDisplayMode } from "./VideoPlayer.js";
+import { ResolvedImg } from "./ResolvedMedia.js";
 
 export const ContentLightbox: React.FC = () => {
   const { focusedContent, setFocusedContent, token, user, triggerToast, createNotification, viewProfile, followActionCount, toggleFollow, triggerDBSync, triggerSearch, navigateTo, dbActionCount, editUserContent } = useAppState();
@@ -50,6 +52,7 @@ export const ContentLightbox: React.FC = () => {
   // detect related items
   const [relatedItems, setRelatedItems] = useState<any[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [playerDisplayMode, setPlayerDisplayMode] = useState<VideoDisplayMode>("default");
   
   // Video control states
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -292,16 +295,22 @@ export const ContentLightbox: React.FC = () => {
 
     setSharesCount(freshItem.sharesCount || 0);
 
-    // Load comments from local db
+    // Load comments merged from content document and global comments collection
     fetchComments();
 
-    // Check following status (simulated)
+    // Check following status
     if (user && item.userId) {
       setIsFollowing(db.follows.isFollowing(user.id, item.userId));
     } else {
       setIsFollowing(false);
     }
   }, [focusedContent, user, followActionCount]);
+
+  useEffect(() => {
+    if (focusedContent) {
+      fetchComments();
+    }
+  }, [dbActionCount]);
 
   const fetchComments = () => {
     if (!focusedContent) return;
@@ -312,11 +321,18 @@ export const ContentLightbox: React.FC = () => {
     if (type === "photo") source = db.photos.get(item.id);
     if (type === "video") source = db.videos.get(item.id);
     
-    if (source && source.comments) {
-      setComments(source.comments);
-    } else {
-      setComments([]);
-    }
+    const inlineComments = Array.isArray(source?.comments) ? source.comments : [];
+    const globalComments = db.comments?.getByContentId ? db.comments.getByContentId(item.id) : [];
+    const mergedMap = new Map<string, any>();
+    [...inlineComments, ...globalComments].forEach((c: any) => {
+      if (!c) return;
+      const key = c.id || `${c.userId || ""}:${c.createdAt || ""}:${c.content || ""}`;
+      if (!mergedMap.has(key)) mergedMap.set(key, c);
+    });
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    );
+    setComments(merged);
   };
 
   if (!focusedContent) return null;
@@ -652,7 +668,7 @@ export const ContentLightbox: React.FC = () => {
       reason: reportReason,
       description: reportNotes || "",
       isResolved: false,
-      status: "PENDING"
+      status: "OPEN"
     };
 
     const savedReport = db.reports.add(reportData);
@@ -1499,386 +1515,22 @@ export const ContentLightbox: React.FC = () => {
           </div>
         );
       } else {
+        const directUrls = allUrls.filter((u: string) => u && !u.includes("youtube.com") && !u.includes("youtu.be") && !u.includes("vimeo.com"));
         return (
-          <div 
-            ref={videoContainerRef}
-            className="relative w-full h-full bg-slate-950 flex items-center justify-center group overflow-hidden select-none" 
-            onClick={handleMediaTouch}
-            onMouseMove={resetControlsTimer}
-          >
-            {isSwitchingQuality && (
-              <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-md transition-all animate-in fade-in">
-                <div className="flex flex-col items-center gap-3 p-5 rounded-2xl bg-slate-900/95 border border-cyan-500/40 shadow-2xl">
-                  <RefreshCw className="w-8 h-8 text-cyan-400 animate-spin" />
-                  <div className="text-center space-y-1">
-                    <span className="text-xs font-black text-white uppercase tracking-wider block font-space">
-                      Mengoptimalkan Pemutaran Video...
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-mono block">
-                      Sinkronisasi AVC stream & melanjutkan timestamp
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Technical HUD / Stats for Nerds Overlay */}
-            {showStatsHud && (
-              <div 
-                className="absolute top-4 left-4 z-40 p-3.5 rounded-xl bg-slate-950/90 backdrop-blur-md border border-cyan-500/40 text-[10px] font-mono text-cyan-300 space-y-1.5 shadow-2xl max-w-xs sm:max-w-sm pointer-events-auto select-none"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between border-b border-cyan-500/30 pb-1.5 mb-1.5">
-                  <span className="font-bold uppercase tracking-wider flex items-center gap-1.5 text-white">
-                    <Zap className="w-3.5 h-3.5 text-cyan-400" /> Stats for Nerds
-                  </span>
-                  <button 
-                    onClick={() => setShowStatsHud(false)}
-                    className="p-0.5 hover:text-white text-slate-400 rounded transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Viewport Dimensions:</span>
-                  <span className="text-slate-300">{Math.round(videoContainerRef.current?.clientWidth || 0)} × {Math.round(videoContainerRef.current?.clientHeight || 0)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Video Codec:</span>
-                  <span className="text-purple-300">H.264 / AVC High Profile</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Active Bitrate:</span>
-                  <span className="font-bold text-cyan-300">
-                    {activeRendition?.bitrate 
-                      ? `${(activeRendition.bitrate / 1000).toLocaleString()} kbps` 
-                      : "4,488 kbps"}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Buffer Health:</span>
-                  <span className="text-emerald-300">{bufferHealthSecs.toFixed(2)}s</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Playback Timestamp:</span>
-                  <span className="text-slate-200">{currentTime.toFixed(2)}s / {duration.toFixed(2)}s</span>
-                </div>
-              </div>
-            )}
-
-            <video 
-              ref={videoRef}
-              src={(currentVideoUrl || currentUrl) || undefined} 
-              poster={item.thumbnailUrl || undefined}
-              autoPlay={false} 
-              loop={!isMobile}
-              onTimeUpdate={handleTimeUpdate}
-              onLoadedMetadata={handleLoadedMetadata}
-              onCanPlay={applyResumedPlaybackState}
-              onPlay={() => setIsPlaying(true)}
-              onPause={() => setIsPlaying(false)}
-              onClick={togglePlay}
-              onEnded={() => setIsPlaying(false)}
-              onError={(e) => {
-                e.stopPropagation();
-                const mediaErr = videoRef.current?.error;
-                console.warn("Video playback error handled gracefully:", mediaErr || e);
-                if (mediaErr && mediaErr.code === 4 && !isSwitchingQuality && item.url && currentVideoUrl !== item.url) {
-                  setCurrentVideoUrl(item.url);
-                }
-              }}
-              className="w-full h-full object-contain cursor-pointer"
-              playsInline
-            />
-
-            {/* Central Play Overlay Button (Non-Autoplay default state) */}
-            {!isPlaying && (
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.9 }}
-                onClick={(e) => { e.stopPropagation(); togglePlay(); }}
-                className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px] cursor-pointer transition-all duration-300"
-              >
-                <button 
-                  type="button"
-                  className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-purple-600/90 hover:bg-purple-500 border-2 border-purple-400/50 flex items-center justify-center text-white shadow-2xl shadow-purple-900/80 transform hover:scale-110 active:scale-95 transition-all duration-200 group/playbtn cursor-pointer"
-                  title="Putar Video"
-                >
-                  <Play className="w-10 h-10 sm:w-12 sm:h-12 fill-current ml-1 text-white drop-shadow-md group-hover/playbtn:scale-110 transition-transform" />
-                </button>
-              </motion.div>
-            )}
-
-            {/* Mobile Top Controls Bar */}
-            {isMobile && (
-              <div className="absolute top-4 left-4 z-40 pointer-events-auto flex items-center gap-2">
-                <button 
-                  onClick={() => setFocusedContent(null)} 
-                  className="p-2.5 bg-slate-900/70 hover:bg-slate-800 backdrop-blur-md rounded-full text-white border border-white/10 shadow-lg active:scale-95 transition-all"
-                  title="Tutup"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-              </div>
-            )}
-
-            {/* Settings Popover System (Positioned above Gear Icon) */}
-            <AnimatePresence>
-              {showSettingsMenu && (
-                <motion.div
-                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                  transition={{ duration: 0.15 }}
-                  className="absolute bottom-20 right-4 sm:right-6 z-50 w-72 bg-slate-900/95 border border-purple-500/30 rounded-2xl shadow-2xl backdrop-blur-xl p-3 text-white font-sans text-xs"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {settingsSubmenu === "main" && (
-                    <div className="space-y-1">
-                      <div className="px-3 py-2 border-b border-slate-800 text-[10px] font-mono font-bold uppercase tracking-wider text-purple-400 flex items-center justify-between">
-                        <span>Pengaturan Pemutaran</span>
-                        <Settings className="w-3.5 h-3.5 text-purple-400" />
-                      </div>
-                      <button
-                        onClick={() => setSettingsSubmenu("speed")}
-                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-purple-600/20 text-slate-200 hover:text-white transition-colors text-left"
-                      >
-                        <span className="font-semibold">Kecepatan Pemutaran</span>
-                        <span className="text-[10px] font-mono text-purple-400 flex items-center gap-1">
-                          {playbackSpeed === 1 ? "Normal" : `${playbackSpeed}x`}
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => setSettingsSubmenu("quality")}
-                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-purple-600/20 text-slate-200 hover:text-white transition-colors text-left"
-                      >
-                        <span className="font-semibold">Kualitas Video</span>
-                        <span className="text-[10px] font-mono text-cyan-400 flex items-center gap-1">
-                          {selectedQuality}
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => {
-                          setShowStatsHud(!showStatsHud);
-                          setShowSettingsMenu(false);
-                        }}
-                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-purple-600/20 text-slate-200 hover:text-white transition-colors text-left"
-                      >
-                        <span className="font-semibold flex items-center gap-1.5">
-                          <Zap className="w-3.5 h-3.5 text-cyan-400" />
-                          Stats for Nerds (HUD)
-                        </span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded-md ${showStatsHud ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40" : "text-slate-500 bg-slate-800"}`}>
-                          {showStatsHud ? "Aktif" : "Nonaktif"}
-                        </span>
-                      </button>
-                    </div>
-                  )}
-
-                  {settingsSubmenu === "speed" && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 px-2 py-1.5 border-b border-slate-800">
-                        <button
-                          onClick={() => setSettingsSubmenu("main")}
-                          className="p-1 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition-colors"
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <span className="text-xs font-bold text-white font-space">Kecepatan Pemutaran</span>
-                      </div>
-                      <div className="max-h-48 overflow-y-auto custom-scrollbar pt-1 space-y-0.5">
-                        {speedOptions.map((opt) => (
-                          <button
-                            key={opt.value}
-                            onClick={() => handleSelectSpeed(opt.value)}
-                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-colors ${
-                              playbackSpeed === opt.value
-                                ? "bg-purple-600/30 text-purple-300 font-bold border border-purple-500/30"
-                                : "hover:bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            <span>{opt.label}</span>
-                            {playbackSpeed === opt.value && <Check className="w-4 h-4 text-purple-400" />}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {settingsSubmenu === "quality" && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 px-2 py-1.5 border-b border-slate-800">
-                        <button
-                          onClick={() => setSettingsSubmenu("main")}
-                          className="p-1 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition-colors"
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <span className="text-xs font-bold text-white font-space">Kualitas Video (H.264 / AVC)</span>
-                      </div>
-                      <div className="max-h-56 overflow-y-auto custom-scrollbar pt-1 space-y-0.5">
-                        {availableQualities.map((q) => {
-                          const isSelected = selectedQuality === q.label;
-                          const rend = item.renditions?.find((r: any) => r.resolution === q.label);
-                          const isOriginal = q.height !== 9999 && sourceVideoHeight && q.height === sourceVideoHeight;
-
-                          return (
-                            <button
-                              key={q.label}
-                              onClick={() => handleSelectQuality(q.label)}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-colors ${
-                                isSelected
-                                  ? "bg-cyan-600/30 text-cyan-300 font-bold border border-cyan-500/30"
-                                  : "hover:bg-slate-800 text-slate-300"
-                              }`}
-                            >
-                              <div className="flex flex-col">
-                                <span className="flex items-center gap-1.5 text-xs font-semibold">
-                                  {q.label}
-                                  {isOriginal && (
-                                    <span className="text-[8px] font-mono px-1.5 py-0.2 rounded bg-purple-950 text-purple-400 border border-purple-800">
-                                      Sumber Original
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="text-[9px] font-mono text-slate-500">
-                                  {rend ? `${rend.width}×${rend.height} • ${(rend.bitrate / 1000).toLocaleString()} kbps` : q.bitrateStr}
-                                </span>
-                              </div>
-                              {isSelected && <Check className="w-4 h-4 text-cyan-400 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* Main Video Controls Bar */}
-            <AnimatePresence>
-              {(showControls || !isPlaying) && (
-                <motion.div 
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 20 }}
-                  transition={{ duration: 0.2 }}
-                  className="absolute bottom-0 left-0 right-0 p-3 sm:p-5 bg-gradient-to-t from-slate-950 via-slate-950/80 to-transparent z-40 space-y-2 pointer-events-auto"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Progress Scrubber Slider */}
-                  <div className="relative flex items-center group/scrubber cursor-pointer py-1">
-                    <input 
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="0.1"
-                      value={progress}
-                      onChange={handleSeek}
-                      className="w-full h-1.5 hover:h-2 bg-slate-800/80 rounded-full appearance-none cursor-pointer accent-purple-500 transition-all z-10"
-                    />
-                    <div 
-                      className="absolute left-0 h-1.5 rounded-full bg-gradient-to-r from-purple-600 to-cyan-400 pointer-events-none group-hover/scrubber:h-2 transition-all"
-                      style={{ width: `${progress}%` }}
-                    />
-                  </div>
-
-                  {/* Main Control Buttons Row */}
-                  <div className="flex items-center justify-between gap-2 sm:gap-4">
-                    {/* Left Actions: Play/Pause, Skip -10s, Skip +10s, Volume, Time */}
-                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                      <button 
-                        onClick={togglePlay} 
-                        className="p-2 sm:p-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl shadow-lg shadow-purple-950/40 active:scale-90 transition-all cursor-pointer shrink-0"
-                        title={isPlaying ? "Jeda (Pause)" : "Putar (Play)"}
-                      >
-                        {isPlaying ? <Pause className="w-4 h-4 sm:w-5 sm:h-5 fill-current" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current ml-0.5" />}
-                      </button>
-
-                      <button 
-                        onClick={skipBack10}
-                        className="p-2 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white rounded-xl border border-slate-800 flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0"
-                        title="Mundur 10 Detik"
-                      >
-                        <RotateCcw className="w-4 h-4 text-purple-400" />
-                        <span className="text-[10px] font-mono font-bold hidden sm:inline">-10s</span>
-                      </button>
-
-                      <button 
-                        onClick={skipForward10}
-                        className="p-2 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white rounded-xl border border-slate-800 flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0"
-                        title="Maju 10 Detik"
-                      >
-                        <RotateCw className="w-4 h-4 text-cyan-400" />
-                        <span className="text-[10px] font-mono font-bold hidden sm:inline">+10s</span>
-                      </button>
-
-                      {/* Volume Slider & Toggle */}
-                      <div className="hidden sm:flex items-center gap-2 group/vol bg-slate-900/60 border border-slate-800/80 rounded-xl px-2.5 py-1.5">
-                        <button onClick={toggleMute} className="text-slate-400 hover:text-white transition-colors">
-                          {isMuted || volume === 0 ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-purple-400" />}
-                        </button>
-                        <input 
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          value={isMuted ? 0 : volume}
-                          onChange={handleVolumeChange}
-                          className="w-16 h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-purple-400"
-                        />
-                      </div>
-
-                      {/* Time Readout */}
-                      <div className="text-[11px] font-mono font-bold text-slate-300 tracking-tight shrink-0 bg-slate-900/60 border border-slate-800/60 px-2.5 py-1 rounded-xl">
-                        <span>{formatTime(currentTime)}</span>
-                        <span className="text-slate-600 mx-1">/</span>
-                        <span className="text-slate-400">{formatTime(duration)}</span>
-                      </div>
-                    </div>
-
-                    {/* Right Actions: Settings, PiP, Fullscreen */}
-                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                      <button 
-                        onClick={() => {
-                          setShowSettingsMenu(!showSettingsMenu);
-                          setSettingsSubmenu("main");
-                        }} 
-                        className={`p-2 rounded-xl border transition-all cursor-pointer ${
-                          showSettingsMenu 
-                            ? "bg-purple-600/30 border-purple-500 text-purple-300 shadow-md shadow-purple-950/40" 
-                            : "bg-slate-900/80 hover:bg-slate-800 border-slate-800 text-slate-400 hover:text-white"
-                        }`}
-                        title="Pengaturan Pemutaran & Kualitas"
-                      >
-                        <Settings className={`w-4 h-4 ${showSettingsMenu ? "rotate-90 transition-transform duration-300 text-purple-400" : ""}`} />
-                      </button>
-
-                      <button 
-                        onClick={togglePiP} 
-                        className="p-2 bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl border border-slate-800 active:scale-95 transition-all cursor-pointer hidden sm:flex"
-                        title="Picture in Picture"
-                      >
-                        <SquareStack className="w-4 h-4" />
-                      </button>
-
-                      <button 
-                        onClick={toggleFullscreen} 
-                        className="p-2 bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl border border-slate-800 active:scale-95 transition-all cursor-pointer"
-                        title="Fullscreen"
-                      >
-                        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+          <VideoPlayer
+            src={currentVideoUrl || currentUrl}
+            poster={item.thumbnailUrl || undefined}
+            title={item.title || "NightVerse Video"}
+            renditions={Array.isArray(item.renditions) ? item.renditions : []}
+            videoUrls={directUrls}
+            resolutionHint={item.resolution}
+            displayMode={playerDisplayMode}
+            onDisplayModeChange={setPlayerDisplayMode}
+            onToast={triggerToast}
+            isMobile={isMobile}
+            onMobileClose={() => setFocusedContent(null)}
+            className="rounded-none border-0"
+          />
         );
       }
     }
@@ -2528,7 +2180,7 @@ export const ContentLightbox: React.FC = () => {
                         onClick={() => setFocusedContent({ type, item: ri })}
                         className="flex gap-3 p-2 bg-slate-950/40 hover:bg-slate-800/60 rounded-xl border border-slate-800/60 transition-all cursor-pointer"
                       >
-                        <img src={ri.thumbnailUrl || ri.url} className="w-20 h-14 rounded-lg object-cover shrink-0 border border-slate-800" alt="" />
+                        <ResolvedImg src={ri.thumbnailUrl || ri.url} className="w-20 h-14 rounded-lg object-cover shrink-0 border border-slate-800" alt="" />
                         <div className="min-w-0 flex-1 flex flex-col justify-center">
                           <h5 className="text-xs font-bold text-slate-100 truncate">{ri.title}</h5>
                           <p className="text-[9px] text-slate-400 font-mono">@{ri.authorName}</p>
@@ -3090,7 +2742,7 @@ export const ContentLightbox: React.FC = () => {
                             onClick={() => setFocusedContent({ type, item: ri })}
                             className="group relative bg-slate-900 border border-slate-800 rounded-[32px] overflow-hidden active:scale-95 transition-all cursor-pointer shadow-xl h-[220px]"
                           >
-                            <img src={ri.thumbnailUrl || ri.url} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-80" alt="" />
+                            <ResolvedImg src={ri.thumbnailUrl || ri.url} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-80" alt="" />
                             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent" />
                             <div className="absolute bottom-5 left-5 right-5">
                               <h4 className="text-[12px] font-black text-white truncate mb-1 font-space tracking-tight">{ri.title}</h4>
@@ -3234,13 +2886,21 @@ export const ContentLightbox: React.FC = () => {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 backdrop-blur-xl p-6 overflow-hidden ${isFullscreen ? "p-0" : "p-6"}`}
+        className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 backdrop-blur-xl overflow-hidden ${isFullscreen ? "p-0" : playerDisplayMode === "theater" ? "p-2 sm:p-4" : "p-4 sm:p-6"}`}
       >
         <motion.div 
           initial={{ y: 40, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 40, opacity: 0 }}
-          className={`relative flex flex-row bg-slate-900 border border-slate-800/60 rounded-[32px] overflow-hidden shadow-2xl transition-all duration-500 ease-out ${isFullscreen ? "w-full h-full rounded-none border-none" : "w-full max-w-7xl h-[85vh]"}`}
+          className={`relative flex flex-row bg-slate-900 border border-slate-800/60 overflow-hidden shadow-2xl transition-all duration-300 ease-out ${
+            isFullscreen
+              ? "w-full h-full rounded-none border-none"
+              : playerDisplayMode === "theater"
+              ? "w-full max-w-[98vw] h-[94vh] rounded-2xl"
+              : playerDisplayMode === "compact"
+              ? "w-full max-w-5xl h-[74vh] rounded-3xl"
+              : "w-full max-w-7xl h-[85vh] rounded-[32px]"
+          }`}
         >
           {/* Left Column: Media */}
           <div className="flex-1 bg-slate-950 relative group flex items-center justify-center overflow-hidden">
@@ -3249,7 +2909,7 @@ export const ContentLightbox: React.FC = () => {
           </div>
 
           {/* Right Column: Metadata & Related */}
-          {!isFullscreen && renderDesktopRightPanel({ height: "85vh" })}
+          {!isFullscreen && playerDisplayMode !== "theater" && renderDesktopRightPanel({ height: playerDisplayMode === "compact" ? "74vh" : "85vh" })}
 
           {/* Close Button for Media */}
           <button 

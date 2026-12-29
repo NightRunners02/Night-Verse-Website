@@ -94,6 +94,13 @@ export const NotificationCenter: React.FC = () => {
   const [activeFilter, setActiveFilter] = useState<NotificationCategory | "ALL">("ALL");
   const [dateFilter, setDateFilter] = useState<"ALL" | "TODAY" | "WEEK">("ALL");
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [moderationPrompt, setModerationPrompt] = useState<{
+    notificationId: string;
+    targetId: string;
+    targetType: "blog" | "photo" | "video";
+    isRevision: boolean;
+    reason: string;
+  } | null>(null);
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 5;
@@ -401,10 +408,13 @@ export const NotificationCenter: React.FC = () => {
                             <button 
                               onClick={(e) => {
                                 e.stopPropagation();
-                                const reason = prompt("Enter rejection reason:");
-                                if (reason !== null) {
-                                  takeModerationAction(n.id, n.targetId!, n.targetType!, false, reason);
-                                }
+                                setModerationPrompt({
+                                  notificationId: n.id,
+                                  targetId: n.targetId!,
+                                  targetType: n.targetType!,
+                                  isRevision: false,
+                                  reason: "",
+                                });
                               }}
                               className="flex-1 flex items-center justify-center gap-2 py-2 bg-rose-600/10 border border-rose-500/20 hover:bg-rose-600/20 hover:border-rose-500/40 text-rose-400 rounded-xl text-[10px] font-black font-space uppercase transition-all active:scale-95"
                             >
@@ -413,10 +423,13 @@ export const NotificationCenter: React.FC = () => {
                             <button 
                               onClick={(e) => {
                                 e.stopPropagation();
-                                const reason = prompt("Enter revision instructions:");
-                                if (reason !== null) {
-                                  takeModerationAction(n.id, n.targetId!, n.targetType!, false, reason, true);
-                                }
+                                setModerationPrompt({
+                                  notificationId: n.id,
+                                  targetId: n.targetId!,
+                                  targetType: n.targetType!,
+                                  isRevision: true,
+                                  reason: "",
+                                });
                               }}
                               className="flex-1 flex items-center justify-center gap-2 py-2 bg-amber-600/10 border border-amber-500/20 hover:bg-amber-600/20 hover:border-amber-500/40 text-amber-400 rounded-xl text-[10px] font-black font-space uppercase transition-all active:scale-95"
                             >
@@ -549,6 +562,76 @@ export const NotificationCenter: React.FC = () => {
             >
               <ChevronsRight className="w-4 h-4" />
             </motion.button>
+          </div>
+        </div>
+      )}
+
+      {moderationPrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+          onClick={() => setModerationPrompt(null)}
+        >
+          <div
+            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black font-space uppercase text-white">
+                {moderationPrompt.isRevision ? "Revision Instructions" : "Rejection Reason"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModerationPrompt(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={moderationPrompt.reason}
+              onChange={(e) =>
+                setModerationPrompt((prev) =>
+                  prev ? { ...prev, reason: e.target.value } : prev
+                )
+              }
+              placeholder={
+                moderationPrompt.isRevision
+                  ? "Enter revision instructions for the creator..."
+                  : "Enter rejection reason..."
+              }
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 resize-none"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setModerationPrompt(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  takeModerationAction(
+                    moderationPrompt.notificationId,
+                    moderationPrompt.targetId,
+                    moderationPrompt.targetType,
+                    false,
+                    moderationPrompt.reason.trim(),
+                    moderationPrompt.isRevision
+                  );
+                  setModerationPrompt(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors ${
+                  moderationPrompt.isRevision
+                    ? "bg-amber-600 hover:bg-amber-500"
+                    : "bg-rose-600 hover:bg-rose-500"
+                }`}
+              >
+                {moderationPrompt.isRevision ? "Send Revision" : "Confirm Reject"}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -81,13 +81,11 @@ export const UserDirectory: React.FC = () => {
       let followersCount = allFollowerIds.length;
       if (periodCutoff > 0) {
         // Filter follows by period if createdAt timestamp exists
-        const rawFollows = (db as any).get ? (db as any).get("nv_follows", []) : [];
+        const rawFollows = db.follows.getAll();
         const periodFollows = rawFollows.filter((f: any) => 
           f.followingId === u.id && f.createdAt && new Date(f.createdAt).getTime() >= periodCutoff
         );
-        if (rawFollows.length > 0) {
-          followersCount = periodFollows.length;
-        }
+        followersCount = periodFollows.length;
       }
 
       // 2. Fetch approved public content

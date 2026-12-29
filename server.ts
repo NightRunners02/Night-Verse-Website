@@ -5,6 +5,7 @@ import { execFile } from "child_process";
 import { createServer as createViteServer } from "vite";
 import { initializeApp, getApp, getApps, type App as FirebaseAdminApp } from "firebase-admin/app";
 import { getAuth, type Auth as FirebaseAdminAuth, type DecodedIdToken } from "firebase-admin/auth";
+import appletFirebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 
 const PORT = 3000;
 const isProd = process.env.NODE_ENV === "production";
@@ -17,21 +18,8 @@ const isProd = process.env.NODE_ENV === "production";
 let adminApp: FirebaseAdminApp | null = null;
 let adminAuth: FirebaseAdminAuth | null = null;
 
-function readAppletFirebaseConfig(): { projectId?: string; firestoreDatabaseId?: string } {
-  try {
-    const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    }
-  } catch {
-    // Non-fatal
-  }
-  return {};
-}
-
 function initFirebaseServer(): void {
-  const appletCfg = readAppletFirebaseConfig();
-  const projectId = process.env.VITE_FIREBASE_PROJECT_ID || appletCfg.projectId;
+  const projectId = process.env.VITE_FIREBASE_PROJECT_ID || appletFirebaseConfig.projectId;
 
   if (!projectId) {
     console.warn("[Firebase Auth] projectId belum tersedia; verifikasi ID token nonaktif.");
@@ -86,17 +74,64 @@ async function requireFirebaseAuth(
   }
 }
 
-// Directory for persistent uploads / favicon
+// Per-UID sliding window rate limiter for mutating video endpoints
+const rateLimitBuckets = new Map<string, number[]>();
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  return (req: AuthedRequest, res: express.Response, next: express.NextFunction) => {
+    const key = `${req.path}:${req.firebaseUser?.uid || req.ip || "anon"}`;
+    const now = Date.now();
+    const recent = (rateLimitBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      return res.status(429).json({
+        error: "Terlalu banyak permintaan dalam waktu singkat. Mohon tunggu sebentar lalu coba lagi.",
+      });
+    }
+    recent.push(now);
+    rateLimitBuckets.set(key, recent);
+    next();
+  };
+}
+
+// Video/media binary storage runs directly on Cloud Firestore chunked Bytes documents (no PostgreSQL or Firebase Storage).
+const MAX_VIDEO_UPLOAD_MB = 25;
+
+const ALLOWED_UPLOAD_VIDEO_MIMES = new Set([
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-m4v",
+  "video/ogg",
+  "video/x-matroska",
+  "video/x-msvideo",
+]);
+const ALLOWED_UPLOAD_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+const ALLOWED_UPLOAD_EXTS = new Set([
+  "mp4",
+  "mov",
+  "webm",
+  "mkv",
+  "m4v",
+  "avi",
+  "ogv",
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "gif",
+]);
+
+// Directory for persistent favicon/logo assets
 const PUBLIC_DIR = path.resolve(process.cwd(), "public");
-const VIDEO_UPLOAD_DIR = path.resolve(PUBLIC_DIR, "uploads", "videos");
 const FAVICON_META_FILE = path.join(PUBLIC_DIR, "custom-favicon.meta.json");
 const LOGO_META_FILE = path.join(PUBLIC_DIR, "custom-logo.meta.json");
 
 if (!fs.existsSync(PUBLIC_DIR)) {
   fs.mkdirSync(PUBLIC_DIR, { recursive: true });
-}
-if (!fs.existsSync(VIDEO_UPLOAD_DIR)) {
-  fs.mkdirSync(VIDEO_UPLOAD_DIR, { recursive: true });
 }
 
 function isInsideDir(baseDir: string, targetPath: string): boolean {
@@ -137,58 +172,115 @@ async function startServer() {
   // Serve static assets from public/ folder
   app.use(express.static(PUBLIC_DIR));
 
-  // Raw binary video upload endpoint (must be registered before express.json)
+  // Video DB status endpoint (Cloud Firestore chunked Bytes storage)
+  app.get("/api/videos/status", (_req, res) => {
+    res.json({
+      configured: true,
+      engine: "firestore-chunked-bytes",
+      maxVideoSizeMB: 25,
+      maxImageSizeMB: 5,
+      message: "Cloud Firestore aktif untuk penyimpanan media binary (chunked 512 KiB).",
+    });
+  });
+
+  // Authenticated list endpoint notice (media is synced directly from Cloud Firestore)
+  app.get("/api/videos", requireFirebaseAuth, (_req: AuthedRequest, res) => {
+    return res.status(410).json({
+      error: "Penyimpanan video berjalan langsung di Cloud Firestore (koleksi media_assets dan videos).",
+      code: "USE_FIRESTORE_DIRECT",
+      engine: "firestore-chunked-bytes",
+    });
+  });
+
+  // Authenticated duplicate check endpoint (authoritative check runs directly on Firestore)
+  app.get("/api/videos/check-duplicate", requireFirebaseAuth, (_req: AuthedRequest, res) => {
+    return res.json({ duplicate: null, configured: true, engine: "firestore-chunked-bytes" });
+  });
+
+  // Authenticated binary video/media upload endpoint (PostgreSQL BYTEA only — no disk dump, no Firebase Storage)
   app.post(
     "/api/videos/upload",
-    express.raw({ type: "*/*", limit: "150mb" }),
-    (req, res) => {
-      try {
-        const buffer = Buffer.isBuffer(req.body) ? req.body : null;
-        if (!buffer || buffer.length === 0) {
-          return res.status(400).json({ error: "Video file payload is empty or invalid." });
-        }
-
-        const rawNameHeader = req.headers["x-file-name"];
-        const rawFileName = typeof rawNameHeader === "string"
-          ? decodeURIComponent(rawNameHeader)
-          : "video.mp4";
-        const extMatch = rawFileName.toLowerCase().match(/\.([a-z0-9]+)$/);
-        const ext = extMatch ? extMatch[1] : "mp4";
-        const allowedVideoExts = ["mp4", "mov", "webm", "mkv", "m4v", "avi", "ogv"];
-        if (!allowedVideoExts.includes(ext)) {
-          return res.status(400).json({
-            error: `Format video .${ext} tidak didukung. Gunakan MP4, MOV, WEBM, MKV, M4V, AVI, atau OGV.`,
-          });
-        }
-
-        const rawIdHeader = req.headers["x-video-id"];
-        const requestedId = typeof rawIdHeader === "string" ? rawIdHeader : "";
-        const cleanId = (requestedId || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-          .replace(/[^a-zA-Z0-9_-]/g, "");
-
-        const targetFileName = `${cleanId}.${ext}`;
-        const targetPath = path.resolve(VIDEO_UPLOAD_DIR, targetFileName);
-        if (!isInsideDir(VIDEO_UPLOAD_DIR, targetPath)) {
-          return res.status(400).json({ error: "Invalid file path." });
-        }
-
-        fs.writeFileSync(targetPath, buffer);
-        const mimeType = typeof req.headers["content-type"] === "string"
-          ? req.headers["content-type"]
-          : "video/mp4";
-
-        res.json({
-          success: true,
-          videoId: cleanId,
-          url: `/uploads/videos/${targetFileName}`,
-          fileSize: buffer.length,
-          mimeType,
-          message: "Video berhasil diunggah ke server storage.",
-        });
-      } catch (err: any) {
-        console.error("[Backend] Video upload error:", err);
-        res.status(500).json({ error: "Gagal mengunggah video: " + (err?.message || "Server error") });
+    requireFirebaseAuth,
+    createRateLimiter(20, 60_000),
+    express.raw({ type: "*/*", limit: `${MAX_VIDEO_UPLOAD_MB}mb` }),
+    (req: AuthedRequest, res) => {
+      const uid = req.firebaseUser?.uid;
+      if (!uid) {
+        return res.status(401).json({ error: "Unauthorized: Sesi login tidak valid." });
       }
+
+      const buffer = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!buffer || buffer.length === 0) {
+        return res.status(400).json({ error: "File video atau media kosong / tidak valid." });
+      }
+
+      const rawNameHeader = req.headers["x-file-name"];
+      let rawFileName = "video.mp4";
+      if (typeof rawNameHeader === "string") {
+        try {
+          rawFileName = decodeURIComponent(rawNameHeader);
+        } catch {
+          rawFileName = rawNameHeader;
+        }
+      }
+      const extMatch = rawFileName.toLowerCase().match(/\.([a-z0-9]+)$/);
+      const ext = extMatch ? extMatch[1] : "";
+      if (!ext || !ALLOWED_UPLOAD_EXTS.has(ext)) {
+        return res.status(400).json({
+          error: "Format file tidak didukung. Gunakan MP4, WebM, MOV, M4V, MKV, AVI, OGV, JPG, PNG, WebP, atau GIF.",
+        });
+      }
+
+      const rawMime = typeof req.headers["content-type"] === "string"
+        ? req.headers["content-type"].split(";")[0].trim().toLowerCase()
+        : "";
+      const isAllowedMime =
+        !rawMime ||
+        rawMime === "application/octet-stream" ||
+        ALLOWED_UPLOAD_VIDEO_MIMES.has(rawMime) ||
+        ALLOWED_UPLOAD_IMAGE_MIMES.has(rawMime);
+      if (!isAllowedMime) {
+        return res.status(400).json({
+          error: `MIME type '${rawMime}' tidak diizinkan untuk upload media.`,
+        });
+      }
+
+      const maxBytes = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+      if (buffer.length > maxBytes) {
+        return res.status(413).json({
+          error: `Ukuran file melebihi batas maksimal ${MAX_VIDEO_UPLOAD_MB} MB.`,
+        });
+      }
+
+      return res.status(410).json({
+        error:
+          "Upload video dan media dilakukan langsung ke Cloud Firestore sebagai chunk binary (maksimal 25 MB video / 5 MB gambar). Endpoint PostgreSQL telah dinonaktifkan.",
+        code: "USE_FIRESTORE_DIRECT",
+        engine: "firestore-chunked-bytes",
+      });
+    }
+  );
+
+  // Authenticated video stream endpoint notice (playback resolves chunks directly from Cloud Firestore)
+  app.get("/api/videos/:id/stream", requireFirebaseAuth, (_req: AuthedRequest, res) => {
+    return res.status(410).json({
+      error: "Pemutaran video membaca chunk binary langsung dari Cloud Firestore.",
+      code: "USE_FIRESTORE_DIRECT",
+      engine: "firestore-chunked-bytes",
+    });
+  });
+
+  // Authenticated permanent delete endpoint notice (deletion runs directly against Cloud Firestore)
+  app.delete(
+    "/api/videos/:id",
+    requireFirebaseAuth,
+    createRateLimiter(30, 60_000),
+    (_req: AuthedRequest, res) => {
+      return res.status(410).json({
+        error: "Penghapusan video dan chunk binary dijalankan langsung di Cloud Firestore.",
+        code: "USE_FIRESTORE_DIRECT",
+        engine: "firestore-chunked-bytes",
+      });
     }
   );
 
@@ -593,6 +685,8 @@ async function startServer() {
     res.json({
       status: "ok",
       persistence: "firebase-firestore",
+      videoStorage: "firestore-chunked-bytes",
+      firebaseStorageRemoved: true,
       roleManagement: "firestore-users-collection",
       mediaApproval: serverMediaApproval,
     });
@@ -649,8 +743,12 @@ async function startServer() {
     }
   });
 
-  // POST /api/videos/transcode - Authentic Multi-Rendition Transcoding Pipeline (never overwrites with demo video)
-  app.post("/api/videos/transcode", async (req, res) => {
+  // POST /api/videos/transcode - Authenticated Multi-Rendition Transcoding Pipeline (never overwrites with demo video)
+  app.post(
+    "/api/videos/transcode",
+    requireFirebaseAuth,
+    createRateLimiter(10, 60_000),
+    async (req: AuthedRequest, res) => {
     try {
       const { videoId, videoBase64, originalUrl, width, height, fileSize } = req.body;
       const cleanId = (videoId || "vid-" + Date.now()).replace(/[^a-zA-Z0-9_-]/g, "");

@@ -472,7 +472,7 @@ export const ProfileSettings: React.FC = () => {
                       STORAGE_KEYS.VIDEOS
                     ]);
                     if (!syncRes.ok) {
-                      triggerToast("Gagal Menyimpan ke Database", syncRes.error || "Perubahan profil gagal disinkronkan ke Supabase.", "error");
+                      triggerToast("Gagal Menyimpan ke Database", syncRes.error || "Perubahan profil gagal disinkronkan ke Firebase Firestore.", "error");
                       return;
                     }
                     updateLocalProfile(cleanProfile, draftUsername);
@@ -2021,7 +2021,7 @@ const HelpCenterPanel: React.FC<HelpCenterPanelProps> = ({ onOpenDocs, onOpenFaq
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <p className="text-[11px] text-slate-400 font-sans leading-relaxed">
-            Seluruh layanan API, IndexedDB, dan media server 100% online normal.
+            Seluruh layanan API, Firebase Firestore, dan media server 100% online normal.
           </p>
         </div>
 

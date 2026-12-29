@@ -9,6 +9,7 @@ import { useAppState } from "../context/AppState.js";
 import { motion, AnimatePresence } from "motion/react";
 import { DeleteConfirmationModal } from "./DeleteConfirmationModal.js";
 import { db } from "../lib/db.js";
+import { ResolvedImg, ResolvedVideoThumb } from "./ResolvedMedia.js";
 import type { Tag, TagType, TagStatus } from "../types.js";
 
 type SubMenuTab = "ALL" | TagType | "PENDING";
@@ -1263,11 +1264,11 @@ export const TagAnalytics: React.FC = () => {
                       >
                         <div className="w-8 h-8 rounded-lg bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
                           {item.thumbnailUrl ? (
-                            <img src={item.thumbnailUrl} className="w-full h-full object-cover" alt="" />
+                            <ResolvedImg src={item.thumbnailUrl} className="w-full h-full object-cover" alt="" />
                           ) : item.type === "video" && item.sourceType !== "EMBED" && item.url ? (
-                            <video src={item.url} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                            <ResolvedVideoThumb src={item.url} className="w-full h-full object-cover" />
                           ) : item.type === "photo" && item.url ? (
-                            <img src={item.url} className="w-full h-full object-cover" alt="" />
+                            <ResolvedImg src={item.url} className="w-full h-full object-cover" alt="" />
                           ) : (
                             <span className="text-[10px] text-purple-400">▶</span>
                           )}

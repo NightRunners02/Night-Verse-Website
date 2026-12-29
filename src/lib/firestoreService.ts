@@ -50,6 +50,7 @@ export const STORAGE_KEYS = {
   CHANGELOGS: "nv_changelogs",
   SUPPORT_TICKETS: "nv_support_tickets",
   TICKET_MESSAGES: "nv_ticket_messages",
+  MEDIA_ASSETS: "nv_media_assets",
 } as const;
 
 type Mapper = {
@@ -155,11 +156,14 @@ const MAPPERS: Record<string, Mapper> = {
       seoDescription: s.seoDescription ?? "",
       seoKeywords: s.seoKeywords ?? "",
       ogImage: s.ogImage ?? "",
-      maxImageSizeMB: Number(s.maxImageSizeMB ?? 10),
-      maxVideoSizeMB: Number(s.maxVideoSizeMB ?? 100),
-      allowedFormats: Array.isArray(s.allowedFormats)
-        ? s.allowedFormats.slice(0, 30)
-        : ["jpg", "jpeg", "png", "gif", "mp4", "mov"],
+      maxImageSizeMB: Math.min(15, Math.max(1, Number(s.maxImageSizeMB ?? 5) || 5)),
+      maxVideoSizeMB: Math.min(30, Math.max(1, Number(s.maxVideoSizeMB ?? 25) || 25)),
+      allowedFormats: Array.isArray(s.allowedFormats) && s.allowedFormats.length > 0
+        ? s.allowedFormats
+            .map((f: any) => String(f || "").trim().toLowerCase().replace(/^\./, ""))
+            .filter((f: string) => /^[a-z0-9]{2,8}$/.test(f))
+            .slice(0, 30)
+        : ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mov", "m4v"],
       enableEmailVerification: Boolean(s.enableEmailVerification ?? true),
       enablePushNotifications: Boolean(s.enablePushNotifications ?? false),
       enableRealtimeStream: Boolean(s.enableRealtimeStream ?? true),
@@ -195,11 +199,11 @@ const MAPPERS: Record<string, Mapper> = {
       seoDescription: d.seoDescription ?? "",
       seoKeywords: d.seoKeywords ?? "",
       ogImage: d.ogImage ?? "",
-      maxImageSizeMB: Number(d.maxImageSizeMB ?? 10),
-      maxVideoSizeMB: Number(d.maxVideoSizeMB ?? 100),
-      allowedFormats: Array.isArray(d.allowedFormats)
+      maxImageSizeMB: Math.min(15, Math.max(1, Number(d.maxImageSizeMB ?? 5) || 5)),
+      maxVideoSizeMB: Math.min(30, Math.max(1, Number(d.maxVideoSizeMB ?? 25) || 25)),
+      allowedFormats: Array.isArray(d.allowedFormats) && d.allowedFormats.length > 0
         ? d.allowedFormats
-        : ["jpg", "jpeg", "png", "gif", "mp4", "mov"],
+        : ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mov", "m4v"],
       smtpHost: "smtp.nightverse.com",
       smtpPort: 587,
       enableEmailVerification: Boolean(d.enableEmailVerification ?? true),
@@ -234,18 +238,24 @@ const MAPPERS: Record<string, Mapper> = {
           ? "muted"
           : "open";
       const status = b.status || "APPROVED";
+      const rawThumb = String(b.thumbnailUrl || "");
+      const safeThumb = rawThumb.length <= 380000 ? rawThumb : "";
+      const rawMediaUrls = Array.isArray(b.mediaUrls) ? b.mediaUrls.slice(0, 20) : [];
+      const safeMediaUrls = rawMediaUrls.filter(
+        (u: any) => typeof u === "string" && (!u.startsWith("data:") || u.length <= 200000)
+      );
       return {
         id: safeDocId(b.id),
         userId: String(b.userId || ""),
-        authorName: String(b.authorName || "Creator"),
-        authorAvatar: String(b.authorAvatar || ""),
-        title: String(b.title || "Untitled Post"),
+        authorName: String(b.authorName || "Creator").slice(0, 120),
+        authorAvatar: String(b.authorAvatar || "").slice(0, 190000),
+        title: String(b.title || "Untitled Post").slice(0, 300),
         slug: b.slug || slugify(b.title || b.id),
-        description: String(b.description || ""),
-        content: String(b.content || ""),
-        thumbnail: String(b.thumbnailUrl || ""),
-        thumbnailUrl: String(b.thumbnailUrl || ""),
-        mediaUrls: Array.isArray(b.mediaUrls) ? b.mediaUrls.slice(0, 20) : [],
+        description: String(b.description || "").slice(0, 5000),
+        content: String(b.content || "").slice(0, 100000),
+        thumbnail: safeThumb.startsWith("data:") ? "" : safeThumb,
+        thumbnailUrl: safeThumb,
+        mediaUrls: safeMediaUrls,
         category: String(b.category || "General"),
         tags: Array.isArray(b.tags) ? b.tags.slice(0, 30) : [],
         engagement,
@@ -314,20 +324,27 @@ const MAPPERS: Record<string, Mapper> = {
           ? "muted"
           : "open";
       const status = p.status || "APPROVED";
+      const safeUrl = String(p.url || "");
+      const rawThumb = String(p.thumbnailUrl || (safeUrl.startsWith("data:") ? "" : safeUrl));
+      const safeThumb = rawThumb.length <= 380000 ? rawThumb : "";
+      const safeMediaUrls =
+        safeUrl && (!safeUrl.startsWith("data:") || safeUrl.length <= 200000)
+          ? [safeUrl]
+          : [];
       return {
         id: safeDocId(p.id),
         userId: String(p.userId || ""),
-        authorName: String(p.authorName || "Creator"),
-        authorAvatar: String(p.authorAvatar || ""),
-        title: String(p.title || "Untitled Work"),
+        authorName: String(p.authorName || "Creator").slice(0, 120),
+        authorAvatar: String(p.authorAvatar || "").slice(0, 190000),
+        title: String(p.title || "Untitled Work").slice(0, 300),
         slug: p.slug || slugify(p.title || p.id),
-        description: String(p.description || ""),
-        content: String(p.content || ""),
+        description: String(p.description || "").slice(0, 5000),
+        content: String(p.content || "").slice(0, 100000),
         sourceType: String(p.sourceType || "URL"),
-        url: String(p.url || ""),
-        thumbnail: String(p.thumbnailUrl || p.url || ""),
-        thumbnailUrl: String(p.thumbnailUrl || p.url || ""),
-        mediaUrls: p.url ? [String(p.url)] : [],
+        url: safeUrl,
+        thumbnail: safeThumb.startsWith("data:") ? "" : safeThumb,
+        thumbnailUrl: safeThumb,
+        mediaUrls: safeMediaUrls,
         category: String(p.category || "Photography"),
         tags: Array.isArray(p.tags) ? p.tags.slice(0, 30) : [],
         engagement,
@@ -402,16 +419,38 @@ const MAPPERS: Record<string, Mapper> = {
         : [];
       const rawThumb = String(v.thumbnailUrl || "");
       const safeThumb = rawThumb.length <= 380000 ? rawThumb : "";
-      const safeUrl = String(v.url || "");
+      const safeUrl = String(v.url || v.downloadURL || "");
+      const isBlobUrl = safeUrl.startsWith("blob:");
+      const persistedUrl = isBlobUrl ? "" : safeUrl;
+      const safeDownloadUrl = String(v.downloadURL || persistedUrl || "");
+      const persistedDownloadUrl = safeDownloadUrl.startsWith("blob:") ? "" : safeDownloadUrl;
       const safeMediaUrls =
         videoUrls.length > 0
-          ? videoUrls.filter((u: string) => !u.startsWith("data:") || u.length <= 200000)
-          : safeUrl && (!safeUrl.startsWith("data:") || safeUrl.length <= 200000)
-          ? [safeUrl]
+          ? videoUrls.filter((u: string) => !u.startsWith("blob:") && (!u.startsWith("data:") || u.length <= 200000))
+          : persistedUrl && (!persistedUrl.startsWith("data:") || persistedUrl.length <= 200000)
+          ? [persistedUrl]
           : [];
+      const docId = safeDocId(v.id);
+      const ownerId = String(v.ownerId || v.userId || "");
+      const effectiveStatus = v.uploadStatus || v.processingStatus || "COMPLETED";
+      const safeRenditions = Array.isArray(v.renditions)
+        ? sanitizeForFirestore(
+            v.renditions
+              .filter((r: any) => !String(r?.url || "").startsWith("blob:"))
+              .slice(0, 12)
+          )
+        : [];
+      const availableQualities = Array.isArray(v.availableQualities)
+        ? v.availableQualities.filter((q: any) => typeof q === "string" && q.length <= 32).slice(0, 12)
+        : safeRenditions
+            .map((r: any) => r?.resolution)
+            .filter((res: any) => typeof res === "string" && res.length > 0);
       return {
-        id: safeDocId(v.id),
-        userId: String(v.userId || ""),
+        id: docId,
+        videoId: String(v.videoId || docId).slice(0, 128),
+        userId: ownerId,
+        ownerId,
+        ownerUsername: String(v.ownerUsername || v.authorName || "creator").slice(0, 120),
         authorName: String(v.authorName || "Creator").slice(0, 120),
         authorAvatar: String(v.authorAvatar || "").slice(0, 190000),
         title: String(v.title || "Untitled Video").slice(0, 300),
@@ -419,21 +458,30 @@ const MAPPERS: Record<string, Mapper> = {
         description: String(v.description || "").slice(0, 5000),
         content: String(v.content || "").slice(0, 100000),
         sourceType: String(v.sourceType || "URL"),
-        url: safeUrl,
+        url: persistedUrl,
+        downloadURL: persistedDownloadUrl || null,
+        storagePath: v.storagePath ? String(v.storagePath).slice(0, 512) : null,
+        thumbnailStoragePath: v.thumbnailStoragePath
+          ? String(v.thumbnailStoragePath).slice(0, 512)
+          : null,
+        fileName: v.fileName ? String(v.fileName).slice(0, 200) : null,
+        mimeType: v.mimeType ? String(v.mimeType).slice(0, 100) : null,
+        mediaAssetId: v.mediaAssetId ? String(v.mediaAssetId).slice(0, 128) : null,
         videoUrls,
         mediaUrls: safeMediaUrls,
-        renditions: Array.isArray(v.renditions)
-          ? sanitizeForFirestore(v.renditions.slice(0, 12))
-          : [],
-        thumbnail: safeThumb.startsWith("data:") ? "" : safeThumb,
-        thumbnailUrl: safeThumb,
+        renditions: safeRenditions,
+        availableQualities,
+        thumbnail: safeThumb.startsWith("data:") || safeThumb.startsWith("blob:") ? "" : safeThumb,
+        thumbnailUrl: safeThumb.startsWith("blob:") ? "" : safeThumb,
         duration: Number(v.duration || 0),
         resolution: String(v.resolution || "1080p"),
         aspectRatio: String(v.aspectRatio || "16:9"),
         codec: v.codec ?? null,
         frameRate: v.frameRate != null ? Number(v.frameRate) : 30,
         fileSize: v.fileSize != null ? Number(v.fileSize) : 0,
-        processingStatus: v.processingStatus || "COMPLETED",
+        processingStatus: effectiveStatus,
+        uploadStatus: effectiveStatus,
+        deleteError: v.deleteError ? String(v.deleteError).slice(0, 1000) : null,
         isExternal: Boolean(v.isExternal),
         externalProvider: v.externalProvider ?? null,
         embedUrl: v.embedUrl ?? null,
@@ -463,18 +511,30 @@ const MAPPERS: Record<string, Mapper> = {
     },
     fromDoc: (id, d) => ({
       id: d.id || id,
-      userId: d.userId || "",
+      videoId: d.videoId || d.id || id,
+      userId: d.userId || d.ownerId || "",
+      ownerId: d.ownerId || d.userId || "",
+      ownerUsername: d.ownerUsername || d.authorName || "creator",
       authorName: d.authorName || "Creator",
       authorAvatar: d.authorAvatar || "",
       title: d.title || "",
       description: d.description || "",
       sourceType: d.sourceType || "URL",
-      url: d.url || "",
+      url: d.url || d.downloadURL || "",
+      downloadURL: d.downloadURL || d.url || undefined,
+      storagePath: d.storagePath ?? undefined,
+      thumbnailStoragePath: d.thumbnailStoragePath ?? undefined,
+      fileName: d.fileName ?? undefined,
+      mimeType: d.mimeType ?? undefined,
+      mediaAssetId: d.mediaAssetId ?? undefined,
       videoUrls:
         Array.isArray(d.videoUrls) && d.videoUrls.length > 0
           ? d.videoUrls
           : undefined,
       renditions: Array.isArray(d.renditions) ? d.renditions : [],
+      availableQualities: Array.isArray(d.availableQualities)
+        ? d.availableQualities
+        : undefined,
       thumbnailUrl: d.thumbnailUrl || d.thumbnail || "",
       duration: Number(d.duration || 0),
       resolution: d.resolution || "1080p",
@@ -482,7 +542,9 @@ const MAPPERS: Record<string, Mapper> = {
       codec: d.codec ?? undefined,
       frameRate: d.frameRate != null ? Number(d.frameRate) : undefined,
       fileSize: d.fileSize != null ? Number(d.fileSize) : undefined,
-      processingStatus: d.processingStatus || "COMPLETED",
+      processingStatus: d.processingStatus || d.uploadStatus || "COMPLETED",
+      uploadStatus: d.uploadStatus || d.processingStatus || "COMPLETED",
+      deleteError: d.deleteError ?? undefined,
       isExternal: Boolean(d.isExternal),
       externalProvider: d.externalProvider ?? undefined,
       embedUrl: d.embedUrl ?? undefined,
@@ -505,6 +567,7 @@ const MAPPERS: Record<string, Mapper> = {
       sharesCount: Number(d.sharesCount || 0),
       comments: Array.isArray(d.comments) ? d.comments : [],
       createdAt: toIso(d.createdAt),
+      updatedAt: toIso(d.updatedAt || d.createdAt),
     }),
   },
 
@@ -976,6 +1039,65 @@ const MAPPERS: Record<string, Mapper> = {
       createdAt: toIso(d.createdAt),
     }),
   },
+
+  [STORAGE_KEYS.MEDIA_ASSETS]: {
+    collection: COLLECTIONS.MEDIA_ASSETS,
+    getKey: (m) => safeDocId(m.id),
+    toDoc: (m) => ({
+      id: safeDocId(m.id),
+      ownerId: String(m.ownerId || ""),
+      ownerUsername: String(m.ownerUsername || "creator").slice(0, 120),
+      storagePath: String(m.storagePath || "").slice(0, 512),
+      downloadURL: String(m.downloadURL || ""),
+      thumbnailURL: m.thumbnailURL ? String(m.thumbnailURL) : null,
+      thumbnailStoragePath: m.thumbnailStoragePath
+        ? String(m.thumbnailStoragePath).slice(0, 512)
+        : null,
+      fileName: String(m.fileName || "file").slice(0, 200),
+      fileSize: Number(m.fileSize || 0),
+      mimeType: String(m.mimeType || "application/octet-stream").slice(0, 120),
+      mediaType: m.mediaType === "image" || m.mediaType === "thumbnail" ? m.mediaType : "video",
+      visibility: m.visibility === "private" ? "private" : "public",
+      chunkCount: m.chunkCount != null ? Number(m.chunkCount) : null,
+      chunkSize: m.chunkSize != null ? Number(m.chunkSize) : null,
+      width: m.width != null ? Number(m.width) : null,
+      height: m.height != null ? Number(m.height) : null,
+      resolution: m.resolution ? String(m.resolution).slice(0, 64) : null,
+      aspectRatio: m.aspectRatio ? String(m.aspectRatio).slice(0, 32) : null,
+      duration: m.duration != null ? Number(m.duration) : null,
+      fingerprint: m.fingerprint ? String(m.fingerprint).slice(0, 240) : null,
+      uploadStatus: m.uploadStatus || "COMPLETED",
+      deleteError: m.deleteError ? String(m.deleteError).slice(0, 1000) : null,
+      createdAt: toIso(m.createdAt),
+      updatedAt: toIso(m.updatedAt || m.createdAt),
+    }),
+    fromDoc: (id, d) => ({
+      id: d.id || id,
+      ownerId: d.ownerId || "",
+      ownerUsername: d.ownerUsername || "creator",
+      storagePath: d.storagePath || "",
+      downloadURL: d.downloadURL || "",
+      thumbnailURL: d.thumbnailURL ?? undefined,
+      thumbnailStoragePath: d.thumbnailStoragePath ?? undefined,
+      fileName: d.fileName || "file",
+      fileSize: Number(d.fileSize || 0),
+      mimeType: d.mimeType || "application/octet-stream",
+      mediaType: d.mediaType === "image" || d.mediaType === "thumbnail" ? d.mediaType : "video",
+      visibility: d.visibility === "private" ? "private" : "public",
+      chunkCount: d.chunkCount != null ? Number(d.chunkCount) : undefined,
+      chunkSize: d.chunkSize != null ? Number(d.chunkSize) : undefined,
+      width: d.width != null ? Number(d.width) : undefined,
+      height: d.height != null ? Number(d.height) : undefined,
+      resolution: d.resolution ?? undefined,
+      aspectRatio: d.aspectRatio ?? undefined,
+      duration: d.duration != null ? Number(d.duration) : undefined,
+      fingerprint: d.fingerprint ?? undefined,
+      uploadStatus: d.uploadStatus || "COMPLETED",
+      deleteError: d.deleteError ?? undefined,
+      createdAt: toIso(d.createdAt),
+      updatedAt: toIso(d.updatedAt || d.createdAt),
+    }),
+  },
 };
 
 // Runtime-only diff tracking (never persisted to localStorage/sessionStorage)
@@ -1119,15 +1241,23 @@ async function fetchContentCollection(
   const mapper = MAPPERS[key];
   const colRef = collection(firestoreDb, mapper.collection);
 
+  const purgeRemovedLegacySeed = (items: any[]) => {
+    const hasSeed = items.some((item) => item?.id === "seed-video-cyberpunk");
+    if (hasSeed && key === STORAGE_KEYS.VIDEOS && isStaff) {
+      deleteDoc(doc(firestoreDb, COLLECTIONS.VIDEOS, "seed-video-cyberpunk")).catch(() => undefined);
+    }
+    return items.filter((item) => item?.id !== "seed-video-cyberpunk");
+  };
+
   if (isStaff) {
     try {
       const snap = await getDocs(
         query(colRef, orderBy("createdAt", "desc"), limit(200))
       );
-      return snap.docs.map((d) => mapper.fromDoc(d.id, d.data()));
+      return purgeRemovedLegacySeed(snap.docs.map((d) => mapper.fromDoc(d.id, d.data())));
     } catch {
       const snap = await getDocs(query(colRef, limit(200)));
-      return snap.docs.map((d) => mapper.fromDoc(d.id, d.data()));
+      return purgeRemovedLegacySeed(snap.docs.map((d) => mapper.fromDoc(d.id, d.data())));
     }
   }
 
@@ -1171,7 +1301,7 @@ async function fetchContentCollection(
     }
   }
 
-  const merged = mergeById(publicItems, ownItems, mapper.getKey);
+  const merged = purgeRemovedLegacySeed(mergeById(publicItems, ownItems, mapper.getKey));
   return merged.sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
@@ -1490,6 +1620,31 @@ export async function hydrateAllFromFirestore(options?: {
           })(),
         ]
       : []),
+    // Media Library Assets (owner-scoped or staff)
+    ...(uid
+      ? [
+          (async () => {
+            try {
+              const mQuery = isStaff
+                ? query(collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS), limit(200))
+                : query(
+                    collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS),
+                    where("ownerId", "==", uid),
+                    limit(200)
+                  );
+              const snap = await getDocs(mQuery);
+              safeAssign(
+                STORAGE_KEYS.MEDIA_ASSETS,
+                snap.docs.map((d) =>
+                  MAPPERS[STORAGE_KEYS.MEDIA_ASSETS].fromDoc(d.id, d.data())
+                )
+              );
+            } catch (err) {
+              handleFirestoreError(err, OperationType.LIST, COLLECTIONS.MEDIA_ASSETS);
+            }
+          })(),
+        ]
+      : []),
   ]);
 
   report.connected = anySuccess;
@@ -1687,6 +1842,11 @@ async function syncKeyToFirestoreNow(
               })()
             : safeUserFields;
           batch.update(doc(firestoreDb, mapper.collection, entry.id), userUpdateFields);
+        } else if (key === STORAGE_KEYS.NOTIFICATIONS && prevMap.has(entry.id) && !isStaff) {
+          // Non-staff notification updates only allow changing 'isRead'
+          batch.update(doc(firestoreDb, mapper.collection, entry.id), {
+            isRead: Boolean(entry.payload.isRead),
+          });
         } else {
           batch.set(doc(firestoreDb, mapper.collection, entry.id), entry.payload, {
             merge: true,
@@ -1757,6 +1917,16 @@ async function syncKeyToFirestoreNow(
 
     for (const removedId of removedIds) {
       if (key === STORAGE_KEYS.USERS && !isAdmin) continue;
+      if (key === STORAGE_KEYS.TAGS && !isStaff) continue;
+      if (key === STORAGE_KEYS.NOTIFICATIONS && !isStaff) {
+        try {
+          const prevRaw = prevMap.get(removedId);
+          const prevParsed = prevRaw ? JSON.parse(prevRaw) : null;
+          if (prevParsed?.recipientId && prevParsed.recipientId !== uid) continue;
+        } catch {
+          // Ignore parse error
+        }
+      }
       try {
         await deleteDoc(doc(firestoreDb, mapper.collection, removedId));
         if (mapper.contentType) {
@@ -1940,6 +2110,35 @@ export function subscribeToFirestoreRealtime(
         ),
         () => onChange(STORAGE_KEYS.NOTIFICATIONS),
         (err) => handleFirestoreError(err, OperationType.LIST, COLLECTIONS.NOTIFICATIONS)
+      )
+    );
+    if (isStaff) {
+      attach(
+        onSnapshot(
+          query(
+            collection(firestoreDb, COLLECTIONS.NOTIFICATIONS),
+            where("recipientId", "==", "admin"),
+            limit(50)
+          ),
+          () => onChange(STORAGE_KEYS.NOTIFICATIONS),
+          () => undefined
+        )
+      );
+    }
+
+    // Media Library realtime listener (owner-scoped or staff)
+    const mediaQuery = isStaff
+      ? query(collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS), limit(200))
+      : query(
+          collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS),
+          where("ownerId", "==", uid),
+          limit(200)
+        );
+    attach(
+      onSnapshot(
+        mediaQuery,
+        () => onChange(STORAGE_KEYS.MEDIA_ASSETS),
+        (err) => handleFirestoreError(err, OperationType.LIST, COLLECTIONS.MEDIA_ASSETS)
       )
     );
   }

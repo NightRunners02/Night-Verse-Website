@@ -3,7 +3,7 @@ import {
   BadgeDefinition, UserBadgeAward,
   DocumentationArticle, DocumentationCategory, DocumentationRevision, ChangelogRelease,
   SupportTicket, TicketMessage, TicketStatus,
-  VideoRendition, VideoProcessingStatus
+  VideoRendition, VideoProcessingStatus, MediaAsset
 } from "../types.js";
 import { hashPassword } from "./crypto.js";
 import { DEFAULT_DOC_CATEGORIES, DEFAULT_DOC_ARTICLES, DEFAULT_CHANGELOGS } from "./defaultDocs.js";
@@ -60,9 +60,9 @@ const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   seoDescription: "NightVerse - The premier creative portfolio platform.",
   seoKeywords: "cyberpunk, designer portfolio, neon artistry",
   ogImage: "https://images.unsplash.com/photo-1550684848-fac1c5b4e853?auto=format&fit=crop&q=80&w=1200",
-  maxImageSizeMB: 10,
-  maxVideoSizeMB: 100,
-  allowedFormats: ["jpg", "jpeg", "png", "gif", "mp4", "mov"],
+  maxImageSizeMB: 5,
+  maxVideoSizeMB: 25,
+  allowedFormats: ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mov", "m4v"],
   smtpHost: "smtp.nightverse.com",
   smtpPort: 587,
   enableEmailVerification: true,
@@ -281,44 +281,7 @@ const DEFAULT_BADGES: BadgeDefinition[] = [
   }
 ];
 
-export const DEFAULT_FEATURED_VIDEOS: Video[] = [
-  {
-    id: "seed-video-cyberpunk",
-    userId: "admin-1",
-    authorName: "NightAdmin",
-    authorAvatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200",
-    title: "Neon Horizon 2099 — Cyberpunk Metropolis Odyssey",
-    description: "Official NightVerse benchmark video encoded in authentic H.264 / AVC High Profile with 6 distinct multi-rendition streams (1080p, 720p, 480p, 360p, 240p, 144p). Features real-time rendition switching with seamless timestamp continuity and no buffer resets.",
-    sourceType: "UPLOAD",
-    url: "/renditions/cyberpunk-city/1080p.mp4",
-    thumbnailUrl: "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&q=80&w=1200",
-    duration: 15,
-    resolution: "1920x1080",
-    aspectRatio: "16:9",
-    codec: "h264 (H.264 / AVC High Profile)",
-    frameRate: 30,
-    fileSize: 8450412,
-    processingStatus: "COMPLETED",
-    renditions: [
-      { id: "r-1080p", resolution: "1080p", width: 1920, height: 1080, codec: "h264 (H.264 / AVC)", bitrate: 4488289, frameRate: 30, url: "/renditions/cyberpunk-city/1080p.mp4", fileSize: 8450412 },
-      { id: "r-720p", resolution: "720p", width: 1280, height: 720, codec: "h264 (H.264 / AVC)", bitrate: 2176892, frameRate: 30, url: "/renditions/cyberpunk-city/720p.mp4", fileSize: 4109018 },
-      { id: "r-480p", resolution: "480p", width: 854, height: 480, codec: "h264 (H.264 / AVC)", bitrate: 978468, frameRate: 30, url: "/renditions/cyberpunk-city/480p.mp4", fileSize: 1867325 },
-      { id: "r-360p", resolution: "360p", width: 640, height: 360, codec: "h264 (H.264 / AVC)", bitrate: 578470, frameRate: 30, url: "/renditions/cyberpunk-city/360p.mp4", fileSize: 1114891 },
-      { id: "r-240p", resolution: "240p", width: 426, height: 240, codec: "h264 (H.264 / AVC)", bitrate: 331865, frameRate: 30, url: "/renditions/cyberpunk-city/240p.mp4", fileSize: 653645 },
-      { id: "r-144p", resolution: "144p", width: 256, height: 144, codec: "h264 (H.264 / AVC)", bitrate: 168414, frameRate: 30, url: "/renditions/cyberpunk-city/144p.mp4", fileSize: 342535 },
-    ],
-    tags: ["cyberpunk", "neon", "futuristic", "4k"],
-    status: "APPROVED",
-    visibility: "public",
-    engagement: "open",
-    allowComments: true,
-    createdAt: new Date().toISOString(),
-    views: 1284,
-    likesCount: 194,
-    likedBy: ["admin-1"],
-    category: "Sci-Fi & Cyberpunk",
-  }
-];
+export const DEFAULT_FEATURED_VIDEOS: Video[] = [];
 
 // Initialize Database strictly from Firebase Firestore (no localStorage/IndexedDB persistence)
 export const initDB = async (options?: { uid?: string | null; role?: FirebaseRole | null }): Promise<void> => {
@@ -351,36 +314,7 @@ export const initDB = async (options?: { uid?: string | null; role?: FirebaseRol
 
   if (!get(KEYS.SYSTEM_SETTINGS, null)) set(KEYS.SYSTEM_SETTINGS, DEFAULT_SYSTEM_SETTINGS);
   if (!get(KEYS.BLOGS, null)) set(KEYS.BLOGS, []);
-  const currentVideos = get<Video[]>(KEYS.VIDEOS, null);
-  if (!currentVideos || currentVideos.length === 0) {
-    set(KEYS.VIDEOS, DEFAULT_FEATURED_VIDEOS);
-  } else {
-    let modified = false;
-    const updated = currentVideos.map(v => {
-      if (v.id === "seed-video-cyberpunk") {
-        const isSeedBroken = !v.renditions || v.renditions.length < 6 || !v.url?.includes(".mp4");
-        if (isSeedBroken) {
-          modified = true;
-          return {
-            ...v,
-            url: DEFAULT_FEATURED_VIDEOS[0].url,
-            codec: "h264 (H.264 / AVC High Profile)",
-            processingStatus: "COMPLETED",
-            renditions: DEFAULT_FEATURED_VIDEOS[0].renditions
-          };
-        }
-      }
-      return v;
-    });
-    if (!updated.some(v => v.id === "seed-video-cyberpunk")) {
-      updated.unshift(DEFAULT_FEATURED_VIDEOS[0]);
-      modified = true;
-    }
-    if (modified) {
-      set(KEYS.VIDEOS, updated);
-    }
-  }
-  if (!get(KEYS.PHOTOS, null)) set(KEYS.PHOTOS, []);
+  if (!get(KEYS.VIDEOS, null)) set(KEYS.VIDEOS, []);
   if (!get(KEYS.TAGS, null)) set(KEYS.TAGS, [
     { id: "tag-1", name: "cyberpunk", type: "General", isAmbiguous: false, status: "APPROVED", createdBy: "NightAdmin", usageCount: 42, growthRate: 15, mostActiveUsername: "NightAdmin", lastUsedAt: new Date().toISOString(), createdAt: new Date().toISOString(), blogCount: 0, photoCount: 0, videoCount: 0, growthDaily: 0, growthWeekly: 0, growthMonthly: 0, count: 42 },
     { id: "tag-2", name: "neon", type: "General", isAmbiguous: false, status: "APPROVED", createdBy: "NightAdmin", usageCount: 38, growthRate: 12, mostActiveUsername: "NightAdmin", lastUsedAt: new Date().toISOString(), createdAt: new Date().toISOString(), blogCount: 0, photoCount: 0, videoCount: 0, growthDaily: 0, growthWeekly: 0, growthMonthly: 0, count: 38 },
@@ -861,12 +795,19 @@ export const db = {
         ];
       }
 
+      const isExternalOrDbStream =
+        String(video.url || "").startsWith("/api/videos/") ||
+        String(video.url || "").startsWith("http://") ||
+        String(video.url || "").startsWith("https://");
+
       const canAttemptServerTranscode =
         isNativeUpload &&
+        !isExternalOrDbStream &&
         Boolean(video.url) &&
-        (video.url.startsWith("/uploads/") || (video.url.startsWith("data:video/") && video.url.length < 15 * 1024 * 1024));
+        video.url.startsWith("/uploads/");
 
-      video.processingStatus = canAttemptServerTranscode ? "PROCESSING" : "COMPLETED";
+      video.processingStatus = canAttemptServerTranscode ? "PROCESSING" : (video.processingStatus || "COMPLETED");
+      video.uploadStatus = video.uploadStatus || video.processingStatus;
 
       const data = get<Video[]>(KEYS.VIDEOS, []);
       set(KEYS.VIDEOS, [video, ...data]);
@@ -1330,18 +1271,12 @@ export const db = {
         const index = updated.findIndex(t => t.name.toLowerCase() === name.toLowerCase());
         if (index > -1) {
           const newCount = Math.max(0, updated[index].usageCount - 1);
-          // If count reaches 0, we can either remove it or keep it. 
-          // User said "dihapus dari relasi konten terkait dan diperbarui pada sistem", 
-          // usually means removing from directory to keep it clean.
-          if (newCount === 0) {
-            updated = updated.filter((_, i) => i !== index);
-          } else {
-            updated[index] = {
-              ...updated[index],
-              usageCount: newCount,
-              lastUsedAt: now
-            };
-          }
+          updated[index] = {
+            ...updated[index],
+            usageCount: newCount,
+            count: newCount,
+            lastUsedAt: now
+          };
         }
       });
 
@@ -1501,6 +1436,7 @@ export const db = {
 
   // Follows
   follows: {
+    getAll: () => get<any[]>(KEYS.FOLLOWS, []),
     isFollowing: (followerId: string, followingId: string) => 
       get<any[]>(KEYS.FOLLOWS, []).some(f => f.followerId === followerId && f.followingId === followingId),
     getFollowers: (followingId: string) => 
@@ -1691,17 +1627,59 @@ export const db = {
       const enableFloatingToasts = stored?.enableFloatingToasts ?? true;
       const creatorMasterpiecesBlur = stored?.creatorMasterpiecesBlur ?? false;
       const exploreItemsPerPage = stored?.exploreItemsPerPage ?? 12;
-      return { ...DEFAULT_SYSTEM_SETTINGS, ...stored, logoUrl, mediaApproval, faviconUrl, faviconUpdatedAt, enableFloatingToasts, creatorMasterpiecesBlur, exploreItemsPerPage };
+      const rawImgLimit = Number(stored?.maxImageSizeMB);
+      const rawVidLimit = Number(stored?.maxVideoSizeMB);
+      const maxImageSizeMB = Number.isFinite(rawImgLimit) && rawImgLimit > 0
+        ? Math.min(15, Math.max(1, rawImgLimit))
+        : DEFAULT_SYSTEM_SETTINGS.maxImageSizeMB;
+      const maxVideoSizeMB = Number.isFinite(rawVidLimit) && rawVidLimit > 0
+        ? Math.min(30, Math.max(1, rawVidLimit))
+        : DEFAULT_SYSTEM_SETTINGS.maxVideoSizeMB;
+      const allowedFormats = Array.isArray(stored?.allowedFormats) && stored.allowedFormats.length > 0
+        ? stored.allowedFormats
+        : DEFAULT_SYSTEM_SETTINGS.allowedFormats;
+      return {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...stored,
+        logoUrl,
+        mediaApproval,
+        faviconUrl,
+        faviconUpdatedAt,
+        enableFloatingToasts,
+        creatorMasterpiecesBlur,
+        exploreItemsPerPage,
+        maxImageSizeMB,
+        maxVideoSizeMB,
+        allowedFormats,
+      };
     },
     save: (updates: Partial<SystemSettings>) => {
       const current = db.settings.get();
       const nextLogoUrl = Object.prototype.hasOwnProperty.call(updates, "logoUrl")
         ? (typeof updates.logoUrl === "string" && updates.logoUrl.trim() ? updates.logoUrl.trim() : undefined)
         : current.logoUrl;
+      const nextMaxImage = updates.maxImageSizeMB !== undefined
+        ? Math.min(15, Math.max(1, Math.round(Number(updates.maxImageSizeMB) || 5)))
+        : current.maxImageSizeMB;
+      const nextMaxVideo = updates.maxVideoSizeMB !== undefined
+        ? Math.min(30, Math.max(1, Math.round(Number(updates.maxVideoSizeMB) || 25)))
+        : current.maxVideoSizeMB;
+      const nextFormats = Array.isArray(updates.allowedFormats)
+        ? Array.from(
+            new Set(
+              updates.allowedFormats
+                .map((f) => String(f || "").trim().toLowerCase().replace(/^\./, ""))
+                .filter((f) => /^[a-z0-9]{2,8}$/.test(f))
+            )
+          ).slice(0, 30)
+        : current.allowedFormats;
       const nextSettings: SystemSettings = { 
         ...current, 
         ...updates,
         logoUrl: nextLogoUrl,
+        maxImageSizeMB: nextMaxImage,
+        maxVideoSizeMB: nextMaxVideo,
+        allowedFormats: nextFormats.length > 0 ? nextFormats : DEFAULT_SYSTEM_SETTINGS.allowedFormats,
         mediaApproval: updates.mediaApproval 
           ? { ...current.mediaApproval, ...updates.mediaApproval }
           : current.mediaApproval
@@ -2237,6 +2215,31 @@ export const db = {
       const all = get<ChangelogRelease[]>(KEYS.CHANGELOGS, DEFAULT_CHANGELOGS);
       set(KEYS.CHANGELOGS, all.filter(c => c.id !== id));
       return { success: true, message: "Changelog berhasil dihapus." };
+    }
+  },
+
+  mediaAssets: {
+    getAll: (): MediaAsset[] => {
+      return get<MediaAsset[]>(KEYS.MEDIA_ASSETS, []);
+    },
+    getByOwner: (ownerId: string): MediaAsset[] => {
+      return get<MediaAsset[]>(KEYS.MEDIA_ASSETS, []).filter(m => m.ownerId === ownerId);
+    },
+    add: (asset: MediaAsset) => {
+      const all = get<MediaAsset[]>(KEYS.MEDIA_ASSETS, []);
+      const filtered = all.filter(m => m.id !== asset.id);
+      set(KEYS.MEDIA_ASSETS, [asset, ...filtered]);
+    },
+    update: (id: string, updates: Partial<MediaAsset>) => {
+      const all = get<MediaAsset[]>(KEYS.MEDIA_ASSETS, []);
+      const idx = all.findIndex(m => m.id === id);
+      if (idx === -1) return;
+      all[idx] = { ...all[idx], ...updates, updatedAt: new Date().toISOString() };
+      set(KEYS.MEDIA_ASSETS, all);
+    },
+    delete: (id: string) => {
+      const all = get<MediaAsset[]>(KEYS.MEDIA_ASSETS, []);
+      set(KEYS.MEDIA_ASSETS, all.filter(m => m.id !== id));
     }
   }
 };

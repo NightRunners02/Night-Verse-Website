@@ -1,7 +1,7 @@
 // Application Logo Validation, Optimization, and URL Safety Helper for NightVerse
 
 export const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024; // 5MB raw upload limit
-export const MAX_INLINE_LOGO_DATA_URI_CHARS = 350_000; // ~250KB binary -> compact for Supabase Realtime & PostgREST
+export const MAX_INLINE_LOGO_DATA_URI_CHARS = 350_000; // ~250KB binary -> compact for Firebase Firestore document limits
 export const ALLOWED_LOGO_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "svg"] as const;
 export type LogoExtension = typeof ALLOWED_LOGO_EXTENSIONS[number];
 
@@ -130,7 +130,7 @@ const readFileAsDataUrl = (file: File): Promise<string> =>
 
 /**
  * Optimizes static logos up to 512x512 while preserving transparency (WebP/PNG/SVG),
- * returning a compact data URL so logos sync seamlessly across Supabase & all app views.
+ * returning a compact data URL so logos sync seamlessly across Firebase Firestore & all app views.
  */
 export async function prepareLogoUploadDataUrl(
   file: File,

@@ -39,6 +39,7 @@ import {
   X,
   Check
 } from "lucide-react";
+import { ResolvedImg, ResolvedVideoThumb } from "./ResolvedMedia.js";
 import { useAppState } from "../context/AppState.js";
 import { db } from "../lib/db.js";
 import { getBadgeIconComponent } from "../lib/badgeIcons.js";
@@ -769,7 +770,7 @@ export const FullProfileView: React.FC<FullProfileViewProps> = ({
                     >
                       {b.thumbnailUrl && (
                         <div className="h-32 bg-slate-900 overflow-hidden relative rounded-xl mb-2">
-                          <img
+                          <ResolvedImg
                             src={b.thumbnailUrl}
                             alt={b.title}
                             className="w-full h-full object-cover transition-transform duration-500"
@@ -810,7 +811,7 @@ export const FullProfileView: React.FC<FullProfileViewProps> = ({
                       className="bg-slate-950/80 border border-slate-800/80 hover:border-emerald-500/50 rounded-2xl overflow-hidden transition-all group"
                     >
                       <div className="h-36 bg-slate-900 overflow-hidden relative">
-                        <img
+                        <ResolvedImg
                           src={p.url}
                           alt={p.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
@@ -841,18 +842,15 @@ export const FullProfileView: React.FC<FullProfileViewProps> = ({
                     >
                       <div className="h-36 bg-slate-900 overflow-hidden relative">
                         {v.thumbnailUrl ? (
-                          <img
+                          <ResolvedImg
                             src={v.thumbnailUrl}
                             alt={v.title}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             style={{ filter: isMasterpiecesBlur ? "blur(12px)" : "none" }}
                           />
                         ) : v.sourceType !== "EMBED" && v.url ? (
-                          <video
+                          <ResolvedVideoThumb
                             src={v.url}
-                            muted
-                            playsInline
-                            preload="metadata"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             style={{ filter: isMasterpiecesBlur ? "blur(12px)" : "none" }}
                           />

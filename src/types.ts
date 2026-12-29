@@ -175,21 +175,40 @@ export interface VideoRendition {
   bitrate: number;
   frameRate: number;
   url: string;
+  storagePath?: string;
   fileSize: number;
 }
 
-export type VideoProcessingStatus = "UPLOADING" | "PROCESSING" | "COMPLETED" | "FAILED";
+export type VideoProcessingStatus =
+  | "PREPARING"
+  | "UPLOADING"
+  | "PROCESSING"
+  | "COMPLETED"
+  | "FAILED"
+  | "DELETING"
+  | "DELETE_FAILED";
 
 export interface Video {
   id: string;
+  videoId?: string;
   userId: string;
+  ownerId?: string;
+  ownerUsername?: string;
   authorName: string;
   authorAvatar: string;
   title: string;
   description: string;
-  sourceType: SourceType; // LAPTOP, MOBILE, URL, EMBED
+  sourceType: SourceType; // LAPTOP, MOBILE, UPLOAD, URL, EMBED
   url: string; // Main playback URL or source
+  videoUrls?: string[];
+  downloadURL?: string;
+  storagePath?: string;
+  thumbnailStoragePath?: string;
+  fileName?: string;
+  mimeType?: string;
+  mediaAssetId?: string;
   renditions?: VideoRendition[];
+  availableQualities?: string[];
   thumbnailUrl: string;
   duration: number;
   resolution: string; // e.g. "1920x1080"
@@ -198,7 +217,10 @@ export interface Video {
   frameRate?: number;
   fileSize?: number;
   processingStatus?: VideoProcessingStatus;
-  
+  uploadStatus?: VideoProcessingStatus;
+  deleteError?: string;
+  updatedAt?: string;
+
   // External / Embed fields
   isExternal?: boolean;
   externalProvider?: "YOUTUBE" | "VIMEO" | "DIRECT" | "OTHER";
@@ -222,6 +244,35 @@ export interface Video {
   bookmarksCount?: number;
   sharesCount?: number;
   category?: string;
+}
+
+export type MediaAssetType = "video" | "image" | "thumbnail";
+
+export interface MediaAsset {
+  id: string;
+  ownerId: string;
+  ownerUsername: string;
+  storagePath: string;
+  downloadURL: string;
+  thumbnailURL?: string;
+  thumbnailStoragePath?: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  mediaType: MediaAssetType;
+  visibility?: "public" | "private";
+  chunkCount?: number;
+  chunkSize?: number;
+  width?: number;
+  height?: number;
+  resolution?: string;
+  aspectRatio?: string;
+  duration?: number;
+  fingerprint?: string;
+  uploadStatus: VideoProcessingStatus;
+  deleteError?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type TagType = "Copyright" | "General" | "Artist" | "Character" | "Metadata";

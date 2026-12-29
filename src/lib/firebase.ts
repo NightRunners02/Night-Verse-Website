@@ -11,7 +11,6 @@ import {
   setPersistence,
   browserLocalPersistence,
 } from "firebase/auth";
-import { getStorage, FirebaseStorage } from "firebase/storage";
 import appletConfig from "../../firebase-applet-config.json";
 
 export enum OperationType {
@@ -69,7 +68,6 @@ export const firestoreDb: Firestore = firebaseConfig.firestoreDatabaseId
   : getFirestore(firebaseApp);
 
 export const auth: Auth = getAuth(firebaseApp);
-export const storage: FirebaseStorage = getStorage(firebaseApp);
 
 // Use official Firebase Auth session persistence (no manual localStorage/sessionStorage tokens)
 if (typeof window !== "undefined") {

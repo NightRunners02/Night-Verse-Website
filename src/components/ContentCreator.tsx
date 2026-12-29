@@ -6,13 +6,35 @@ import {
   Edit2, Trash2, Heart, MessageSquare, Plus, Save, Send, ShieldAlert, X,
   Smartphone, Globe, Lock, MessageCircle, FileJson, Layers, ExternalLink,
   Crop as CropIcon, Zap, Loader2, Info, Search, Play, MessageSquareOff,
-  Laptop, Cpu, Maximize, ShieldCheck, Shield, Camera, Link
+  Laptop, Cpu, Maximize, ShieldCheck, Shield, Camera, Link, FolderOpen, RotateCw
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useAppState } from "../context/AppState.js";
 import { DeleteConfirmationModal } from "./DeleteConfirmationModal.js";
+import { MediaLibrary } from "./MediaLibrary.js";
 import { db } from "../lib/db.js";
 import { STORAGE_KEYS } from "../lib/firestoreService.js";
+import {
+  startResumableMediaUpload,
+  uploadThumbnailToFirestore,
+  updateMediaAssetThumbnail,
+  deleteVideoPermanently,
+  findDuplicateMediaAsset,
+  validateVideoFile,
+  validateImageFile,
+  getEffectiveUploadLimits,
+  computeFileFingerprint,
+  formatBytes,
+  isCompactThumbnail,
+  type UploadHandle,
+} from "../lib/storageService.js";
+import {
+  optimizeImageForUpload,
+  generateImageThumbnail,
+  extractVideoMetadataAndThumbnailFile,
+} from "../lib/mediaOptimizer.js";
+import { useResolvedMediaUrl } from "../lib/firestoreMedia.js";
+import type { MediaAsset, VideoProcessingStatus } from "../types.js";
 
 // Defined sources categories
 const sourcesCategories = [
@@ -22,6 +44,18 @@ const sourcesCategories = [
 ];
 
 const categories = ["Technology", "Lifestyle", "Art", "Music", "Photography", "Gaming", "Cyberpunk", "Others"];
+
+const ResolvedCreatorImg: React.FC<{ src?: string; alt: string; className?: string }> = ({ src, alt, className }) => {
+  const { resolvedUrl } = useResolvedMediaUrl(src);
+  if (!resolvedUrl) return <div className="w-full h-full bg-slate-900 animate-pulse" />;
+  return <img src={resolvedUrl} alt={alt} className={className} />;
+};
+
+const ResolvedCreatorVid: React.FC<{ src?: string; className?: string }> = ({ src, className }) => {
+  const { resolvedUrl } = useResolvedMediaUrl(src);
+  if (!resolvedUrl) return <div className="w-full h-full bg-slate-950 animate-pulse" />;
+  return <video src={resolvedUrl} muted playsInline preload="metadata" className={className} />;
+};
 
 export const getAspectRatioClass = (ratio: string) => {
   switch (ratio) {
@@ -35,7 +69,8 @@ export const getAspectRatioClass = (ratio: string) => {
 };
 
 export const ContentCreator: React.FC = () => {
-  const { token, triggerToast, navigateTo, user, createNotification, triggerDBSync, dbActionCount } = useAppState();
+  const { token, triggerToast, navigateTo, user, createNotification, triggerDBSync, dbActionCount, systemSettings } = useAppState();
+  const uploadLimits = React.useMemo(() => getEffectiveUploadLimits(systemSettings), [systemSettings]);
   
   // Dashboard Navigation State
   const [activeTab, setActiveTab] = useState<"overview" | "upload" | "tags" | "history" | "drafts">("overview");
@@ -172,15 +207,36 @@ export const ContentCreator: React.FC = () => {
   const [autocompleteSuggestions, setAutocompleteSuggestions] = useState<any[]>([]);
   const [showTagDropdown, setShowTagDropdown] = useState(false);
 
-  // New simplified upload states
+  // Simplified upload states (Cloud Firestore chunked Bytes storage)
   const [isMobileDevice, setIsMobileDevice] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState("");
   const [uploadedFileSize, setUploadedFileSize] = useState("");
   const [uploadedFileSizeBytes, setUploadedFileSizeBytes] = useState(0);
+  const [uploadedMimeType, setUploadedMimeType] = useState("");
+  const [uploadStage, setUploadStage] = useState<VideoProcessingStatus | "IDLE">("IDLE");
+  const [uploadError, setUploadError] = useState("");
+  const [pendingRetryFile, setPendingRetryFile] = useState<File | null>(null);
+  const [videoStoragePath, setVideoStoragePath] = useState("");
+  const [videoThumbnailStoragePath, setVideoThumbnailStoragePath] = useState("");
+  const [videoMediaAssetId, setVideoMediaAssetId] = useState("");
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [mediaPickerFilter, setMediaPickerFilter] = useState<"all" | "video" | "image" | "thumbnail">("video");
+  const [isDeletingContent, setIsDeletingContent] = useState(false);
+  const [deleteStatusMsg, setDeleteStatusMsg] = useState("");
+  const [deleteErrorMsg, setDeleteErrorMsg] = useState("");
   const [blogCoverSource, setBlogCoverSource] = useState<"UPLOAD" | "URL">("UPLOAD");
+  const [blogMediaIsVideo, setBlogMediaIsVideo] = useState(false);
   const previewObjectUrlRef = React.useRef<string | null>(null);
   const activeUploadXhrRef = React.useRef<XMLHttpRequest | null>(null);
+  const activeUploadTaskRef = React.useRef<UploadHandle | null>(null);
+
+  const { resolvedUrl: resolvedPreviewMediaUrl } = useResolvedMediaUrl(
+    mediaUrl || uploadedBase64 || undefined
+  );
+  const { resolvedUrl: resolvedPreviewThumbUrl } = useResolvedMediaUrl(
+    videoThumbnail || undefined
+  );
 
   const revokePreviewObjectUrl = () => {
     if (previewObjectUrlRef.current) {
@@ -200,6 +256,12 @@ export const ContentCreator: React.FC = () => {
           activeUploadXhrRef.current.abort();
         } catch {}
         activeUploadXhrRef.current = null;
+      }
+      if (activeUploadTaskRef.current) {
+        try {
+          activeUploadTaskRef.current.cancel();
+        } catch {}
+        activeUploadTaskRef.current = null;
       }
       revokePreviewObjectUrl();
     };
@@ -383,11 +445,25 @@ export const ContentCreator: React.FC = () => {
           width = maxWidth;
         }
 
-        canvas.width = width;
-        canvas.height = height;
         const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.7)); // Compressing to JPEG with 70% quality
+        const encode = (w: number, h: number, q: number) => {
+          canvas.width = Math.max(1, Math.round(w));
+          canvas.height = Math.max(1, Math.round(h));
+          ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', q);
+        };
+
+        let result = encode(width, height, 0.72);
+        const attempts: [number, number][] = [
+          [0.85, 0.62],
+          [0.7, 0.54],
+          [0.55, 0.45],
+        ];
+        for (const [scale, quality] of attempts) {
+          if (result.length <= 320000) break;
+          result = encode(width * scale, height * scale, quality);
+        }
+        resolve(result);
       };
       img.onerror = () => {
         resolve(base64);
@@ -452,39 +528,17 @@ export const ContentCreator: React.FC = () => {
     };
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-
-    const currentSettings = db.settings.get();
-    const maxVideoMB = currentSettings.maxVideoSizeMB || 100;
-    const maxImageMB = currentSettings.maxImageSizeMB || 10;
-    const ext = (file.name.split(".").pop() || "").toLowerCase();
-
-    if (activeMediaTab === "video") {
-      const allowedVideoExts = ["mp4", "mov", "mkv", "webm", "m4v", "avi", "ogv"];
-      if (!file.type.startsWith("video/") && !allowedVideoExts.includes(ext)) {
-        triggerToast("Invalid Video Format", "Please upload MP4, MOV, MKV, WEBM, or AVI video files.", "error");
-        return;
-      }
-      if (file.size > maxVideoMB * 1024 * 1024) {
-        triggerToast("File Too Large", `Video exceeds the maximum limit of ${maxVideoMB} MB.`, "error");
-        return;
-      }
-    } else {
-      const allowedImageExts = ["jpg", "jpeg", "png", "webp", "gif"];
-      if (!file.type.startsWith("image/") && !allowedImageExts.includes(ext)) {
-        triggerToast("Invalid Image Format", "Please upload JPG, PNG, WEBP, or GIF image files.", "error");
-        return;
-      }
-      if (file.size > maxImageMB * 1024 * 1024) {
-        triggerToast("File Too Large", `Image exceeds the maximum limit of ${maxImageMB} MB.`, "error");
-        return;
-      }
+  const executeFirebaseUpload = async (file: File, targetType: "video" | "photo" | "blog") => {
+    if (!user) {
+      triggerToast("Login Diperlukan", "Silakan login dengan akun Firebase sebelum mengunggah media.", "error");
+      return;
     }
 
-    // Auto-detect Creative Title from file name (stripping extension)
+    const detectedIsVideo =
+      file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|ogv|mkv|avi)$/i.test(file.name);
+    const effectiveMediaType: "video" | "image" =
+      targetType === "video" || (targetType === "blog" && detectedIsVideo) ? "video" : "image";
+
     const detectedTitle = extractTitleFromFileName(file.name);
     if (detectedTitle && (!title.trim() || !isTitleManuallyEdited)) {
       setTitle(detectedTitle);
@@ -492,135 +546,297 @@ export const ContentCreator: React.FC = () => {
 
     setUploadedFileName(file.name);
     setUploadedFileSizeBytes(file.size);
-    const sizeInMB = file.size / (1024 * 1024);
-    const sizeStr = sizeInMB >= 1 ? `${sizeInMB.toFixed(2)} MB` : `${(file.size / 1024).toFixed(1)} KB`;
-    setUploadedFileSize(sizeStr);
+    setUploadedFileSize(formatBytes(file.size));
+    setUploadedMimeType(file.type || (effectiveMediaType === "video" ? "video/mp4" : "image/jpeg"));
+    setPendingRetryFile(file);
+    setUploadError("");
     setMediaSource("UPLOAD");
     setIsUploading(true);
-    setUploadProgress(0);
+    setUploadStage("PREPARING");
+    setUploadProgress(2);
 
-    if (activeMediaTab === "video") {
-      if (activeUploadXhrRef.current) {
-        try {
-          activeUploadXhrRef.current.abort();
-        } catch {}
+    if (activeUploadTaskRef.current) {
+      try {
+        activeUploadTaskRef.current.cancel();
+      } catch {}
+      activeUploadTaskRef.current = null;
+    }
+    revokePreviewObjectUrl();
+
+    const localBlobUrl = URL.createObjectURL(file);
+    previewObjectUrlRef.current = localBlobUrl;
+    if (effectiveMediaType === "video") {
+      if (targetType === "blog") {
+        setBlogMediaIsVideo(true);
+      } else {
+        setUploadedBase64(localBlobUrl);
       }
-      revokePreviewObjectUrl();
-
-      const localBlobUrl = URL.createObjectURL(file);
-      previewObjectUrlRef.current = localBlobUrl;
-      setUploadedBase64(localBlobUrl);
       extractVideoMetadataAndThumbnail(localBlobUrl, !videoThumbnail);
+    } else if (targetType === "photo") {
+      setUploadedBase64(localBlobUrl);
+    } else if (targetType === "blog") {
+      setBlogMediaIsVideo(false);
+    }
 
-      const uploadVideoId = editingContent?.id || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const xhr = new XMLHttpRequest();
-      activeUploadXhrRef.current = xhr;
-      xhr.open("POST", "/api/videos/upload", true);
-      xhr.setRequestHeader("Content-Type", file.type || "video/mp4");
-      xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
-      xhr.setRequestHeader("X-Video-Id", uploadVideoId);
+    try {
+      const fingerprintOverride = computeFileFingerprint(file);
+      let fileToUpload = file;
+      let autoMeta: {
+        width?: number;
+        height?: number;
+        resolution?: string;
+        aspectRatio?: string;
+        duration?: number;
+      } = {};
 
-      xhr.upload.onprogress = (evt) => {
-        if (evt.lengthComputable && evt.total > 0) {
-          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
-          setUploadProgress(pct);
-        }
-      };
+      // Run auto-thumbnail extraction in parallel with upload preparation
+      const autoThumbPromise =
+        effectiveMediaType === "video"
+          ? extractVideoMetadataAndThumbnailFile(file, 640)
+          : generateImageThumbnail(file, 640);
 
-      const fallbackToDataUrl = () => {
-        if (file.size > 20 * 1024 * 1024) {
-          setIsUploading(false);
-          setUploadProgress(0);
-          setUploadedBase64(null);
-          setMediaUrl("");
-          triggerToast("Upload Failed", "Server video upload failed for a file larger than 20 MB.", "error");
-          return;
-        }
-        const reader = new FileReader();
-        reader.onprogress = (evt) => {
-          if (evt.lengthComputable && evt.total > 0) {
-            setUploadProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
-          }
+      if (effectiveMediaType === "image") {
+        const opt = await optimizeImageForUpload(file, { maxEdge: 1920, quality: 0.84 });
+        fileToUpload = opt.file;
+        autoMeta = {
+          width: opt.width,
+          height: opt.height,
+          resolution: opt.resolution,
+          aspectRatio: opt.aspectRatio,
         };
-        reader.onloadend = () => {
-          const rawBase64 = typeof reader.result === "string" ? reader.result : "";
-          setIsUploading(false);
-          if (rawBase64) {
-            setUploadProgress(100);
-            setUploadedBase64(rawBase64);
-            setMediaUrl(rawBase64);
-            triggerToast("Video Processed", `${file.name} ready for publish`, "success");
-          } else {
-            setUploadProgress(0);
-            triggerToast("Upload Failed", "Could not read video file.", "error");
-          }
-        };
-        reader.readAsDataURL(file);
-      };
+        if (opt.didCompress) {
+          setUploadedFileSizeBytes(opt.optimizedSize);
+          setUploadedFileSize(formatBytes(opt.optimizedSize));
+        }
+      }
 
-      xhr.onload = () => {
-        activeUploadXhrRef.current = null;
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            const payload = JSON.parse(xhr.responseText);
-            if (payload?.success && payload?.url) {
-              setUploadProgress(100);
-              setIsUploading(false);
-              setMediaUrl(payload.url);
-              setUploadedBase64(payload.url);
-              revokePreviewObjectUrl();
-              triggerToast("Video Uploaded", `${file.name} uploaded and ready to publish.`, "success");
-              return;
+      const uploadId = editingContent?.id || undefined;
+      const { task, promise } = startResumableMediaUpload({
+        file: fileToUpload,
+        user,
+        mediaType: effectiveMediaType,
+        videoId: effectiveMediaType === "video" && targetType !== "blog" ? uploadId : undefined,
+        visibility,
+        maxSizeMB: effectiveMediaType === "video" ? uploadLimits.maxVideoMB : uploadLimits.maxImageMB,
+        allowedExts: effectiveMediaType === "video" ? uploadLimits.allowedVideoExts : uploadLimits.allowedImageExts,
+        fingerprintOverride,
+        concurrency: 4,
+        metadata: autoMeta,
+        onProgress: (info) => {
+          setUploadStage(info.stage);
+          setUploadProgress(Math.min(92, info.progress));
+        },
+      });
+      activeUploadTaskRef.current = task;
+      const [result, autoThumb] = await Promise.all([promise, autoThumbPromise]);
+      activeUploadTaskRef.current = null;
+
+      let finalAsset: MediaAsset = result.asset;
+      let autoThumbUrl = "";
+      let autoThumbPath = "";
+
+      if (autoThumb) {
+        if (autoThumb.resolution) setVideoResolution(autoThumb.resolution);
+        if (autoThumb.aspectRatio) setVideoAspectRatio(autoThumb.aspectRatio);
+        if (autoThumb.duration) setVideoDuration(String(Math.round(autoThumb.duration)));
+
+        setUploadStage("PROCESSING");
+        setUploadProgress(96);
+        try {
+          const uploadedThumb = await uploadThumbnailToFirestore(
+            user,
+            result.asset.id,
+            autoThumb.file,
+            visibility
+          );
+          autoThumbUrl = uploadedThumb.downloadURL;
+          autoThumbPath = uploadedThumb.storagePath;
+          await updateMediaAssetThumbnail(
+            result.asset.id,
+            autoThumbUrl,
+            autoThumbPath,
+            {
+              width: autoThumb.width || autoMeta.width,
+              height: autoThumb.height || autoMeta.height,
+              resolution: autoThumb.resolution || autoMeta.resolution,
+              aspectRatio: autoThumb.aspectRatio || autoMeta.aspectRatio,
+              duration: autoThumb.duration ?? autoMeta.duration,
             }
-          } catch {
-            // Fall back below
-          }
+          );
+          finalAsset = {
+            ...finalAsset,
+            thumbnailURL: autoThumbUrl,
+            thumbnailStoragePath: autoThumbPath,
+            width: autoThumb.width || autoMeta.width,
+            height: autoThumb.height || autoMeta.height,
+            resolution: autoThumb.resolution || autoMeta.resolution,
+            aspectRatio: autoThumb.aspectRatio || autoMeta.aspectRatio,
+            duration: autoThumb.duration ?? autoMeta.duration,
+          };
+        } catch {
+          // Non-fatal: keep main uploaded file available even if auto-thumb upload fails
         }
-        fallbackToDataUrl();
-      };
+      }
 
-      xhr.onerror = () => {
-        activeUploadXhrRef.current = null;
-        fallbackToDataUrl();
-      };
+      // Register in local Media Library cache (synced via Firestore onSnapshot)
+      db.mediaAssets.add(finalAsset);
 
-      xhr.send(file);
+      if (targetType === "video") {
+        setMediaUrl(result.downloadURL);
+        setUploadedBase64(result.downloadURL);
+        setVideoStoragePath(result.storagePath);
+        setVideoMediaAssetId(result.asset.id);
+        if (autoThumbUrl) {
+          setVideoThumbnail(autoThumbUrl);
+          setVideoThumbnailStoragePath(autoThumbPath);
+        }
+      } else if (targetType === "blog") {
+        setBlogMediaIsVideo(effectiveMediaType === "video");
+        setMediaUrl(result.downloadURL);
+        setVideoStoragePath(result.storagePath);
+        setVideoMediaAssetId(result.asset.id);
+        if (effectiveMediaType === "video") {
+          setBlogThumbnail(autoThumbUrl || result.downloadURL);
+          if (autoThumbUrl) {
+            setVideoThumbnail(autoThumbUrl);
+            setVideoThumbnailStoragePath(autoThumbPath);
+          }
+        } else {
+          setBlogThumbnail(autoThumbUrl || result.downloadURL);
+        }
+      } else {
+        setMediaUrl(result.downloadURL);
+        setUploadedBase64(result.downloadURL);
+        setVideoStoragePath(result.storagePath);
+        setVideoMediaAssetId(result.asset.id);
+        setPhotoThumbnail(autoThumbUrl || result.downloadURL);
+      }
+
+      revokePreviewObjectUrl();
+      setPendingRetryFile(null);
+      setUploadStage("COMPLETED");
+      setUploadProgress(100);
+      setIsUploading(false);
+      const savedNote =
+        fileToUpload.size < file.size
+          ? ` (${formatBytes(file.size)} → ${formatBytes(fileToUpload.size)})`
+          : "";
+      triggerToast(
+        "Upload Selesai",
+        `${file.name}${savedNote} & thumbnail otomatis tersimpan di Cloud Firestore.`,
+        "success"
+      );
+    } catch (err: any) {
+      activeUploadTaskRef.current = null;
+      const msg = err?.message || "Gagal menyimpan file ke Cloud Firestore.";
+      setIsUploading(false);
+      setUploadStage("FAILED");
+      setUploadProgress(0);
+      setUploadError(msg);
+      triggerToast("Upload Gagal", msg, "error");
+    }
+  };
+
+  const handleCancelActiveUpload = () => {
+    if (activeUploadTaskRef.current) {
+      try {
+        activeUploadTaskRef.current.cancel();
+      } catch {}
+      activeUploadTaskRef.current = null;
+    }
+    revokePreviewObjectUrl();
+    setIsUploading(false);
+    setUploadStage("IDLE");
+    setUploadProgress(0);
+    setUploadError("");
+    setUploadedBase64(null);
+    triggerToast("Upload Dibatalkan", "Proses unggah file telah dibatalkan.", "info");
+  };
+
+  const handleSelectFromMediaLibrary = (asset: MediaAsset) => {
+    setShowMediaPicker(false);
+    if (mediaPickerFilter === "thumbnail") {
+      if (activeMediaTab === "photo") setPhotoThumbnail(asset.downloadURL);
+      else setVideoThumbnail(asset.downloadURL);
+      setVideoThumbnailStoragePath(asset.storagePath);
+      triggerToast("Thumbnail Dipilih", `${asset.fileName} digunakan sebagai thumbnail.`, "success");
       return;
     }
 
-    // Photo & Blog cover upload with real FileReader progress
-    const reader = new FileReader();
-    reader.onprogress = (evt) => {
-      if (evt.lengthComputable && evt.total > 0) {
-        setUploadProgress(Math.min(95, Math.round((evt.loaded / evt.total) * 100)));
-      }
-    };
-    reader.onloadend = async () => {
-      const rawBase64 = typeof reader.result === "string" ? reader.result : "";
-      if (!rawBase64) {
-        setIsUploading(false);
-        setUploadProgress(0);
-        triggerToast("Upload Failed", "Could not read selected image file.", "error");
-        return;
-      }
-      const isGif = file.type === 'image/gif' || file.name.toLowerCase().endsWith('.gif') || rawBase64.startsWith('data:image/gif');
-      const finalMedia = isGif ? rawBase64 : await compressImage(rawBase64);
-      if (activeMediaTab === "blog") {
-        setBlogThumbnail(finalMedia);
+    if (activeMediaTab === "blog") {
+      const isVidAsset = asset.mediaType === "video";
+      setBlogMediaIsVideo(isVidAsset);
+      setMediaUrl(asset.downloadURL);
+      setVideoMediaAssetId(asset.id);
+      setVideoStoragePath(asset.storagePath);
+      setBlogThumbnail(asset.thumbnailURL || asset.downloadURL);
+      setUploadedFileName(asset.fileName);
+      setUploadedFileSizeBytes(asset.fileSize);
+      setUploadedFileSize(formatBytes(asset.fileSize));
+      triggerToast("Media Blog Dipilih", `${asset.fileName} digunakan tanpa unggah ulang.`, "success");
+      return;
+    }
+
+    setMediaSource("UPLOAD");
+    setMediaUrl(asset.downloadURL);
+    setUploadedBase64(asset.downloadURL);
+    setUploadedFileName(asset.fileName);
+    setUploadedFileSizeBytes(asset.fileSize);
+    setUploadedFileSize(formatBytes(asset.fileSize));
+    setUploadedMimeType(asset.mimeType);
+    setVideoStoragePath(asset.storagePath);
+    setVideoMediaAssetId(asset.id);
+    setUploadStage("COMPLETED");
+    setUploadProgress(100);
+    setUploadError("");
+    if (asset.resolution) setVideoResolution(asset.resolution);
+    if (asset.aspectRatio) setVideoAspectRatio(asset.aspectRatio);
+    if (asset.duration) setVideoDuration(String(Math.round(asset.duration)));
+    if (asset.thumbnailURL) {
+      if (activeMediaTab === "photo") {
+        setPhotoThumbnail(asset.thumbnailURL);
       } else {
-        setUploadedBase64(finalMedia);
-        setMediaUrl(finalMedia);
+        setVideoThumbnail(asset.thumbnailURL);
+        setVideoThumbnailStoragePath(asset.thumbnailStoragePath || "");
       }
-      setUploadProgress(100);
-      setIsUploading(false);
-      triggerToast("File Processed", `${file.name} ready for upload`, "success");
-    };
-    reader.onerror = () => {
-      setIsUploading(false);
-      setUploadProgress(0);
-      triggerToast("Upload Error", "Failed to read file from device.", "error");
-    };
-    reader.readAsDataURL(file);
+    }
+    if (!title.trim() || !isTitleManuallyEdited) {
+      setTitle(extractTitleFromFileName(asset.fileName));
+    }
+    triggerToast("Media Dipilih", `${asset.fileName} siap digunakan tanpa unggah ulang.`, "success");
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !user) return;
+
+    const { maxVideoMB, maxImageMB, allowedVideoExts, allowedImageExts } = uploadLimits;
+    const isVideoFile =
+      file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|ogv|mkv|avi)$/i.test(file.name);
+
+    const validationError =
+      activeMediaTab === "video" || (activeMediaTab === "blog" && isVideoFile)
+        ? validateVideoFile(file, maxVideoMB, allowedVideoExts)
+        : validateImageFile(file, maxImageMB, allowedImageExts);
+    if (validationError) {
+      triggerToast("File Tidak Valid", validationError, "error");
+      return;
+    }
+
+    // Duplicate upload protection
+    const duplicate = await findDuplicateMediaAsset(user.id, file);
+    if (duplicate) {
+      triggerToast(
+        "File Sudah Ada di Media Library",
+        `${file.name} terdeteksi sudah diunggah. Menggunakan file dari Media Library.`,
+        "info"
+      );
+      handleSelectFromMediaLibrary(duplicate);
+      return;
+    }
+
+    await executeFirebaseUpload(file, activeMediaTab);
   };
 
   const handleThumbUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -775,6 +991,7 @@ export const ContentCreator: React.FC = () => {
           : "OTHER";
       } else {
         itemData.url = mediaUrl;
+        itemData.downloadURL = mediaUrl;
         itemData.videoUrls = mediaUrl ? [mediaUrl] : [];
         if (mediaSource === "URL") {
           itemData.isExternal = true;
@@ -782,12 +999,48 @@ export const ContentCreator: React.FC = () => {
           itemData.externalReference = mediaUrl || undefined;
         }
       }
-      itemData.thumbnailUrl = videoThumbnail || "";
+
+      // Store local base64 thumbnails in Cloud Firestore chunks so video metadata stays slim
+      let finalThumbUrl = videoThumbnail || "";
+      let finalThumbPath = videoThumbnailStoragePath || editingContent?.thumbnailStoragePath || "";
+      if (finalThumbUrl.startsWith("data:")) {
+        try {
+          const uploadedThumb = await uploadThumbnailToFirestore(
+            user,
+            itemData.id,
+            finalThumbUrl,
+            visibility
+          );
+          finalThumbUrl = uploadedThumb.downloadURL;
+          finalThumbPath = uploadedThumb.storagePath;
+        } catch (err: any) {
+          if (!isCompactThumbnail(finalThumbUrl)) {
+            finalThumbUrl = "";
+            triggerToast(
+              "Thumbnail Gagal Disimpan",
+              err?.message || "Thumbnail terlalu besar untuk disimpan di metadata Firestore.",
+              "info"
+            );
+          }
+        }
+      }
+
+      itemData.videoId = itemData.id;
+      itemData.ownerId = user.id;
+      itemData.ownerUsername = user.username;
+      itemData.storagePath = videoStoragePath || editingContent?.storagePath || undefined;
+      itemData.thumbnailStoragePath = finalThumbPath || undefined;
+      itemData.mediaAssetId = videoMediaAssetId || editingContent?.mediaAssetId || undefined;
+      itemData.fileName = uploadedFileName || editingContent?.fileName || undefined;
+      itemData.mimeType = uploadedMimeType || editingContent?.mimeType || undefined;
+      itemData.thumbnailUrl = finalThumbUrl;
       itemData.duration = Number(videoDuration) || 0;
       itemData.resolution = videoResolution;
       itemData.aspectRatio = videoAspectRatio;
       itemData.codec = "h264 (H.264 / AVC)";
-      itemData.fileSize = uploadedFileSizeBytes || (mediaUrl.startsWith('data:') ? Math.round(mediaUrl.length * 0.75) : (editingContent?.fileSize || 0));
+      itemData.fileSize = uploadedFileSizeBytes || editingContent?.fileSize || 0;
+      itemData.uploadStatus = "COMPLETED";
+      itemData.processingStatus = "COMPLETED";
       if (editingContent) db.videos.update(itemData.id, itemData); else db.videos.add(itemData);
     }
 
@@ -818,7 +1071,7 @@ export const ContentCreator: React.FC = () => {
     }
 
     if (!syncRes.ok) {
-      triggerToast("Saved Locally (Sync Warning)", `${toastMessage} (${syncRes.error || "Supabase sync pending"})`, "info");
+      triggerToast("Saved Locally (Sync Warning)", `${toastMessage} (${syncRes.error || "Firebase Firestore sync pending"})`, "info");
     } else {
       triggerToast(toastTitle, toastMessage, status === "APPROVED" || isDraft ? "success" : "info");
     }
@@ -913,17 +1166,43 @@ export const ContentCreator: React.FC = () => {
     triggerToast("Edit Mode", `Now editing: ${editItem.title}`, "info");
   };
 
-  const handleDeleteConfirm = () => {
-    if (!deletingContent || !user) return;
-    
-    if (deletingContent.type === "blog") db.blogs.delete(deletingContent.id);
-    else if (deletingContent.type === "photo") db.photos.delete(deletingContent.id);
-    else if (deletingContent.type === "video") db.videos.delete(deletingContent.id);
+  const handleDeleteConfirm = async (): Promise<boolean> => {
+    if (!deletingContent || !user) return false;
+    setIsDeletingContent(true);
+    setDeleteErrorMsg("");
+    setDeleteStatusMsg("Memvalidasi hak akses penghapusan...");
 
-    triggerToast("Asset Purged", "Content successfully removed from NightVerse Registry", "success");
-    fetchUserContent();
-    setDeletingContent(null);
-    triggerDBSync();
+    try {
+      if (deletingContent.type === "video") {
+        const isStaff = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
+        const res = await deleteVideoPermanently({
+          video: deletingContent,
+          currentUser: user,
+          isStaff,
+          onStage: (msg) => setDeleteStatusMsg(msg),
+        });
+        if (!res.ok) {
+          setDeleteErrorMsg(res.error || "Gagal menghapus video.");
+          triggerToast("Gagal Menghapus Video", res.error || "Terjadi kesalahan saat menghapus.", "error");
+          return false;
+        }
+        db.videos.delete(deletingContent.id);
+      } else if (deletingContent.type === "blog") {
+        db.blogs.delete(deletingContent.id);
+      } else if (deletingContent.type === "photo") {
+        db.photos.delete(deletingContent.id);
+      }
+
+      await db.syncNow([STORAGE_KEYS.BLOGS, STORAGE_KEYS.PHOTOS, STORAGE_KEYS.VIDEOS]);
+      triggerToast("Berhasil Dihapus", "Konten dan file terkait telah dihapus permanen dari Firebase.", "success");
+      fetchUserContent();
+      setDeletingContent(null);
+      triggerDBSync();
+      return true;
+    } finally {
+      setIsDeletingContent(false);
+      setDeleteStatusMsg("");
+    }
   };
 
   const generateVideoThumbnail = () => {
@@ -1211,21 +1490,18 @@ export const ContentCreator: React.FC = () => {
                   {uploads.slice(0, 5).map((u, i) => (
                     <div key={i} className="flex items-center gap-4 p-3 bg-slate-900/30 border border-slate-800 rounded-2xl hover:bg-slate-800/40 transition-all">
                       {u.thumbnailUrl ? (
-                        <img 
+                        <ResolvedCreatorImg 
                           src={u.thumbnailUrl} 
                           className="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0" 
                           alt="thumb" 
                         />
                       ) : u.type === "video" && u.sourceType !== "EMBED" && u.url ? (
-                        <video
+                        <ResolvedCreatorVid
                           src={u.url}
-                          muted
-                          playsInline
-                          preload="metadata"
                           className="w-16 h-16 rounded-xl object-cover border border-slate-700 bg-slate-950 shrink-0"
                         />
                       ) : u.type !== "video" && u.url ? (
-                        <img 
+                        <ResolvedCreatorImg 
                           src={u.url} 
                           className="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0" 
                           alt="thumb" 
@@ -1490,11 +1766,13 @@ export const ContentCreator: React.FC = () => {
                                   type="file" 
                                   onChange={handleFileUpload} 
                                   className="absolute inset-0 opacity-0 cursor-pointer" 
-                                  accept="image/jpeg, image/png, image/webp, image/gif" 
+                                  accept={uploadLimits.allowedAllExts.map((ext) => `.${ext}`).join(",")} 
                                 />
                                 <CloudUpload className={`w-12 h-12 mb-4 transition-all ${isUploading ? 'text-purple-400 animate-bounce' : 'text-slate-700 group-hover:text-purple-500'}`} />
-                                <p className="text-sm font-bold text-slate-300">Upload Media</p>
-                                <p className="text-[11px] text-slate-600 mt-1">Drag Blog Thumbnail / Cover here or click to browse</p>
+                                <p className="text-sm font-bold text-slate-300">Drag Foto atau Video Cover Blog ke sini</p>
+                                <p className="text-[11px] text-slate-500 mt-1 font-mono">
+                                  Maks. {uploadLimits.maxImageMB} MB Foto • {uploadLimits.maxVideoMB} MB Video • Thumbnail otomatis tersimpan di Firestore
+                                </p>
                               </div>
 
                               {/* Mobile simple upload button */}
@@ -1503,46 +1781,103 @@ export const ContentCreator: React.FC = () => {
                                   type="file" 
                                   onChange={handleFileUpload} 
                                   className="absolute inset-0 opacity-0 cursor-pointer" 
-                                  accept="image/jpeg, image/png, image/webp, image/gif" 
+                                  accept={uploadLimits.allowedAllExts.map((ext) => `.${ext}`).join(",")} 
                                 />
                                 <button type="button" className="w-full py-3 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2">
-                                  <CloudUpload className="w-4 h-4" /> Upload Media
+                                  <CloudUpload className="w-4 h-4" /> Pilih Foto / Video
                                 </button>
-                                <p className="text-[10px] text-slate-500 mt-2 font-mono">Accepts: JPG, PNG, WEBP, GIF</p>
+                                <p className="text-[10px] text-slate-500 mt-2 font-mono text-center">
+                                  Maks. {uploadLimits.maxImageMB} MB Foto / {uploadLimits.maxVideoMB} MB Video
+                                </p>
                               </div>
+                            </div>
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMediaPickerFilter("all");
+                                  setShowMediaPicker(true);
+                                }}
+                                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-purple-600/20 border border-slate-800 hover:border-purple-500/40 text-xs font-bold text-slate-200 hover:text-purple-200 flex items-center gap-2 transition-colors cursor-pointer"
+                              >
+                                <FolderOpen className="w-4 h-4 text-purple-400" />
+                                Pilih dari Media Library
+                              </button>
+                              <span className="text-[10px] font-mono text-slate-500">
+                                Foto & video dari Library siap dipakai ulang
+                              </span>
                             </div>
                           </div>
 
                           {/* Real-time upload progress / preview inside Blog */}
-                          {isUploading && (
-                            <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl">
-                              <div className="flex items-center justify-between text-[11px] mb-1">
-                                <span className="font-mono text-purple-400 animate-pulse font-bold">Uploading file...</span>
-                                <span className="text-slate-400 font-mono font-semibold">{uploadProgress}%</span>
+                          {(isUploading || uploadStage === "FAILED") && (
+                            <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl space-y-2">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className={`font-mono font-bold ${uploadStage === "FAILED" ? "text-rose-400" : "text-purple-400 animate-pulse"}`}>
+                                  {uploadStage === "PREPARING"
+                                    ? "Preparing & generating thumbnail..."
+                                    : uploadStage === "PROCESSING"
+                                    ? "Menyimpan thumbnail & metadata..."
+                                    : uploadStage === "FAILED"
+                                    ? "Upload gagal"
+                                    : `Uploading ${uploadedFileName || "file"}...`}
+                                </span>
+                                <span className="text-slate-400 font-mono font-semibold tabular-nums">
+                                  {uploadStage === "FAILED" ? "ERR" : `${uploadProgress}%`}
+                                </span>
                               </div>
-                              <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden animate-pulse">
+                              <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden">
                                 <motion.div 
-                                  className="h-full bg-purple-500" 
+                                  className={`h-full ${uploadStage === "FAILED" ? "bg-rose-500" : "bg-purple-500"}`} 
                                   initial={{ width: 0 }}
-                                  animate={{ width: `${uploadProgress}%` }}
+                                  animate={{ width: `${uploadStage === "FAILED" ? 100 : uploadProgress}%` }}
                                 />
+                              </div>
+                              {uploadError && (
+                                <p className="text-[11px] text-rose-300">{uploadError}</p>
+                              )}
+                              <div className="flex items-center gap-2 pt-1">
+                                {uploadStage === "FAILED" && pendingRetryFile && (
+                                  <button
+                                    type="button"
+                                    onClick={() => executeFirebaseUpload(pendingRetryFile, "blog")}
+                                    className="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <RotateCw className="w-3 h-3" /> Retry
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={handleCancelActiveUpload}
+                                  className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-rose-600/30 text-slate-300 hover:text-rose-200 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Batal
+                                </button>
                               </div>
                             </div>
                           )}
 
-                          {blogThumbnail && blogThumbnail.startsWith("data:") && !isUploading && (
+                          {blogThumbnail && !isUploading && (
                             <div className="flex flex-col sm:flex-row gap-4 p-4 bg-slate-950 border border-slate-800 rounded-2xl animate-in zoom-in-95">
-                              <div className="w-full sm:w-32 h-auto bg-slate-900/50 rounded-xl overflow-hidden border border-slate-800 relative group shrink-0">
-                                <img src={blogThumbnail} className="w-full h-auto block" />
+                              <div className="w-full sm:w-32 aspect-video sm:aspect-square bg-slate-900/50 rounded-xl overflow-hidden border border-slate-800 relative group shrink-0">
+                                {blogMediaIsVideo && blogThumbnail === mediaUrl ? (
+                                  <ResolvedCreatorVid src={mediaUrl} className="w-full h-full object-cover" />
+                                ) : (
+                                  <ResolvedCreatorImg src={blogThumbnail} alt="Blog cover preview" className="w-full h-full object-cover" />
+                                )}
                                 <div className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-all">
                                   <button 
                                     type="button" 
                                     onClick={() => {
                                       setBlogThumbnail("");
+                                      setBlogMediaIsVideo(false);
+                                      setMediaUrl("");
+                                      setVideoStoragePath("");
+                                      setVideoMediaAssetId("");
                                       setUploadedFileName("");
                                       setUploadedFileSize("");
                                     }} 
-                                    className="p-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition-colors"
+                                    className="p-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition-colors cursor-pointer"
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
@@ -1551,14 +1886,16 @@ export const ContentCreator: React.FC = () => {
                               <div className="flex-1 flex flex-col justify-center min-w-0">
                                 <div className="flex items-center justify-between gap-2">
                                   <p className="text-xs font-bold text-slate-200 truncate" title={uploadedFileName}>
-                                    {uploadedFileName || "blog_cover.jpg"}
+                                    {uploadedFileName || (blogMediaIsVideo ? "blog_video_cover" : "blog_cover")}
                                   </p>
                                   <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                                    {uploadedFileSize || "~245 KB"}
+                                    {uploadedFileSize || "Tersimpan"}
                                   </span>
                                 </div>
                                 <div className="mt-2 flex items-center justify-between text-[10px]">
-                                  <span className="text-emerald-400 font-mono font-bold">Upload Success</span>
+                                  <span className="text-emerald-400 font-mono font-bold">
+                                    {blogMediaIsVideo ? "Video & Thumbnail Ready" : "Upload & Thumbnail Ready"}
+                                  </span>
                                   <span className="text-slate-550 font-mono font-semibold">100%</span>
                                 </div>
                                 <div className="w-full bg-slate-900 h-1.5 rounded-full mt-1.5 overflow-hidden">
@@ -1677,10 +2014,10 @@ export const ContentCreator: React.FC = () => {
                               {mediaUrl && (
                                 <div className={`w-full rounded-2xl overflow-hidden border border-slate-800 relative group flex items-center justify-center transition-all duration-300 bg-slate-950/50 ${activeMediaTab === "video" ? "max-w-4xl mx-auto" : ""}`}>
                                   {activeMediaTab === "photo" ? (
-                                    <img src={mediaUrl} className="w-full h-auto block max-h-[600px] object-contain" alt="Preview reference" onError={(e) => (e.currentTarget.style.display = 'none')} referrerPolicy="no-referrer" />
+                                    <img src={resolvedPreviewMediaUrl || undefined} className="w-full h-auto block max-h-[600px] object-contain" alt="Preview reference" onError={(e) => (e.currentTarget.style.display = 'none')} referrerPolicy="no-referrer" />
                                   ) : isValidMediaUrl(mediaUrl) ? (
                                     <video 
-                                      src={mediaUrl} 
+                                      src={resolvedPreviewMediaUrl || undefined} 
                                       className="w-full h-auto block max-h-[600px] bg-slate-950" 
                                       muted 
                                       playsInline 
@@ -1791,7 +2128,11 @@ export const ContentCreator: React.FC = () => {
                                          type="file" 
                                          onChange={handleFileUpload} 
                                          className="absolute inset-0 opacity-0 cursor-pointer" 
-                                         accept={activeMediaTab === "photo" ? "image/jpeg, image/png, image/webp, image/gif" : "video/mp4, video/quicktime, video/x-matroska, video/webm, video/x-msvideo"} 
+                                         accept={
+                                           activeMediaTab === "photo"
+                                             ? uploadLimits.allowedImageExts.map((ext) => `.${ext}`).join(",")
+                                             : uploadLimits.allowedVideoExts.map((ext) => `.${ext}`).join(",")
+                                         } 
                                        />
                                        <div className={`w-16 h-16 mb-4 rounded-2xl flex items-center justify-center transition-all ${isUploading ? 'bg-purple-500/20 text-purple-400 animate-pulse' : 'bg-slate-900 text-slate-700 group-hover:text-purple-500 group-hover:bg-purple-500/10'}`}>
                                          <CloudUpload className="w-8 h-8" />
@@ -1799,27 +2140,80 @@ export const ContentCreator: React.FC = () => {
                                        <p className="text-sm font-bold text-slate-300 uppercase tracking-widest font-mono">Upload {activeMediaTab === "video" ? "Video" : "Media"}</p>
                                        <p className="text-[11px] text-slate-600 mt-1">Select file from device or drag into buffer</p>
                                        <p className="text-[9px] text-slate-500 mt-4 font-mono px-3 py-1 bg-slate-900/50 rounded-lg border border-slate-800/50 uppercase">
-                                         {activeMediaTab === "photo" ? "Compatible: JPG, PNG, WEBP, GIF" : "Compatible: MP4, MOV, MKV, WEBM (H.264/AVC)"}
+                                         {activeMediaTab === "photo"
+                                           ? `Compatible: ${uploadLimits.allowedImageExts.map((e) => e.toUpperCase()).join(", ")} (Maks. ${uploadLimits.maxImageMB} MB • System Settings)`
+                                           : `Compatible: ${uploadLimits.allowedVideoExts.map((e) => e.toUpperCase()).join(", ")} (Maks. ${uploadLimits.maxVideoMB} MB • System Settings)`}
                                        </p>
                                     </div>
                                  </div>
+                                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                                   <button
+                                     type="button"
+                                     onClick={() => {
+                                       setMediaPickerFilter(activeMediaTab === "video" ? "video" : "image");
+                                       setShowMediaPicker(true);
+                                     }}
+                                     className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-purple-600/20 border border-slate-800 hover:border-purple-500/40 text-xs font-bold text-slate-200 hover:text-purple-200 flex items-center gap-2 transition-colors cursor-pointer"
+                                   >
+                                     <FolderOpen className="w-4 h-4 text-purple-400" />
+                                     Pilih dari Media Library
+                                   </button>
+                                   <span className="text-[10px] font-mono text-slate-500">
+                                     Tidak perlu unggah ulang file yang sudah ada
+                                   </span>
+                                 </div>
                               </div>
 
-                              {isUploading && (
-                                <div className="p-5 bg-slate-950 border border-slate-800 rounded-2xl relative overflow-hidden">
+                              {(isUploading || uploadStage === "FAILED") && (
+                                <div className="p-5 bg-slate-950 border border-slate-800 rounded-2xl relative overflow-hidden space-y-3">
                                   <div className="absolute top-0 left-0 w-full h-1 bg-slate-900">
                                     <motion.div 
-                                      className="h-full bg-purple-500 shadow-[0_0_10px_rgba(168,85,247,0.5)]" 
+                                      className={`h-full ${uploadStage === "FAILED" ? "bg-rose-500" : "bg-purple-500 shadow-[0_0_10px_rgba(168,85,247,0.5)]"}`}
                                       initial={{ width: 0 }}
-                                      animate={{ width: `${uploadProgress}%` }}
+                                      animate={{ width: `${uploadStage === "FAILED" ? 100 : uploadProgress}%` }}
                                     />
                                   </div>
-                                  <div className="flex items-center justify-between mt-1">
-                                    <div className="flex items-center gap-2">
-                                      <div className="w-2 h-2 bg-purple-500 rounded-full animate-pulse" />
-                                      <span className="font-mono text-purple-400 font-bold text-[10px] uppercase tracking-widest">Streaming to Buffer...</span>
+                                  <div className="flex items-center justify-between gap-3 mt-1">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <div className={`w-2 h-2 rounded-full shrink-0 ${uploadStage === "FAILED" ? "bg-rose-500" : "bg-purple-500 animate-pulse"}`} />
+                                      <span className={`font-mono font-bold text-[10px] uppercase tracking-widest truncate ${uploadStage === "FAILED" ? "text-rose-400" : "text-purple-400"}`}>
+                                        {uploadStage === "PREPARING"
+                                          ? "Preparing..."
+                                          : uploadStage === "UPLOADING"
+                                          ? `Uploading ${uploadedFileName || "file"}...`
+                                          : uploadStage === "PROCESSING"
+                                          ? "Processing metadata Firestore..."
+                                          : uploadStage === "FAILED"
+                                          ? "Upload Failed"
+                                          : "Uploading..."}
+                                      </span>
                                     </div>
-                                    <span className="text-slate-400 font-mono font-bold text-xs">{uploadProgress}%</span>
+                                    <span className="text-slate-300 font-mono font-bold text-xs tabular-nums shrink-0">
+                                      {uploadStage === "FAILED" ? "ERR" : `${uploadProgress}%`}
+                                    </span>
+                                  </div>
+                                  {uploadError && (
+                                    <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                                      {uploadError}
+                                    </p>
+                                  )}
+                                  <div className="flex items-center gap-2">
+                                    {uploadStage === "FAILED" && pendingRetryFile && (
+                                      <button
+                                        type="button"
+                                        onClick={() => executeFirebaseUpload(pendingRetryFile, activeMediaTab)}
+                                        className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <RotateCw className="w-3.5 h-3.5" /> Retry Upload
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={handleCancelActiveUpload}
+                                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/30 text-slate-300 hover:text-rose-200 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Cancel Upload
+                                    </button>
                                   </div>
                                 </div>
                               )}
@@ -1828,14 +2222,11 @@ export const ContentCreator: React.FC = () => {
                                 <div className="flex flex-col sm:flex-row gap-5 p-5 bg-slate-950 border border-slate-800 rounded-2xl animate-in zoom-in-95 group/preview">
                                    <div className="w-full sm:w-40 rounded-xl overflow-hidden border border-slate-800 relative shrink-0 bg-slate-900/50 aspect-video md:aspect-square flex items-center justify-center">
                                       {activeMediaTab === "photo" ? (
-                                        <img src={uploadedBase64 || undefined} className="w-full h-full object-cover" />
+                                        <ResolvedCreatorImg src={uploadedBase64 || undefined} alt="Uploaded preview" className="w-full h-full object-cover" />
                                       ) : (
-                                        <video 
+                                        <ResolvedCreatorVid 
                                           src={uploadedBase64 || undefined} 
                                           className="w-full h-full object-cover bg-slate-950" 
-                                          muted 
-                                          playsInline 
-                                          onError={(e) => { e.currentTarget.style.display = 'none'; }} 
                                         />
                                       )}
                                       <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover/preview:opacity-100 flex items-center justify-center transition-all backdrop-blur-sm">
@@ -2379,12 +2770,16 @@ export const ContentCreator: React.FC = () => {
                      
                      <div className="aspect-[4/5] relative bg-slate-900 overflow-hidden">
                         {activeMediaTab === "blog" && (
-                          <img src={blogThumbnail || "https://images.unsplash.com/photo-1542831371-29b0f74f9713?auto=format&fit=crop&q=80&w=600"} className="w-full h-full object-cover opacity-60" />
+                          <ResolvedCreatorImg
+                            src={blogThumbnail || "https://images.unsplash.com/photo-1542831371-29b0f74f9713?auto=format&fit=crop&q=80&w=600"}
+                            alt="Blog preview"
+                            className="w-full h-full object-cover opacity-60"
+                          />
                         )}
                         {(activeMediaTab === "photo" || activeMediaTab === "video") && (
                            (mediaUrl || uploadedBase64) ? (
                              activeMediaTab === "photo" ? (
-                               <img src={mediaUrl || uploadedBase64 || undefined} className="w-full h-full object-cover" />
+                               <ResolvedCreatorImg src={mediaUrl || uploadedBase64 || undefined} alt="Photo preview" className="w-full h-full object-cover" />
                              ) : mediaSource === "EMBED" ? (
                                <div className="w-full h-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center border-b border-slate-800">
                                   <Globe className="w-10 h-10 text-purple-500 mb-2 opacity-50" />
@@ -2394,7 +2789,7 @@ export const ContentCreator: React.FC = () => {
                                   </div>
                                </div>
                              ) : (
-                               <video src={mediaUrl || uploadedBase64 || undefined} poster={videoThumbnail || undefined} className="w-full h-full object-cover" autoPlay muted loop playsInline />
+                               <video src={resolvedPreviewMediaUrl || undefined} poster={resolvedPreviewThumbUrl || undefined} className="w-full h-full object-cover" autoPlay muted loop playsInline />
                              )
                            ) : (
                              <div className="w-full h-full flex flex-col items-center justify-center p-12 text-center">
@@ -2582,11 +2977,11 @@ export const ContentCreator: React.FC = () => {
                     <div key={i} className="group bg-slate-900/40 border border-slate-800 rounded-3xl overflow-hidden hover:border-purple-500/30 transition-all flex flex-col">
                        <div className="aspect-video relative bg-slate-950">
                           {item.thumbnailUrl ? (
-                            <img src={item.thumbnailUrl} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="thumb" />
+                            <ResolvedCreatorImg src={item.thumbnailUrl} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="thumb" />
                           ) : item.type === "video" && item.sourceType !== "EMBED" && item.url ? (
-                            <video src={item.url} muted playsInline preload="metadata" className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                            <ResolvedCreatorVid src={item.url} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                           ) : item.type !== "video" && item.url ? (
-                            <img src={item.url} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="thumb" />
+                            <ResolvedCreatorImg src={item.url} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="thumb" />
                           ) : (
                             <div className="w-full h-full bg-gradient-to-br from-slate-900 via-purple-950/30 to-slate-950 flex items-center justify-center">
                               <Video className="w-10 h-10 text-purple-400/50" />
@@ -2662,10 +3057,22 @@ export const ContentCreator: React.FC = () => {
 
       <DeleteConfirmationModal 
         isOpen={Boolean(deletingContent)}
-        onClose={() => setDeletingContent(null)}
+        onClose={() => {
+          if (!isDeletingContent) {
+            setDeletingContent(null);
+            setDeleteErrorMsg("");
+          }
+        }}
         onConfirm={handleDeleteConfirm}
-        title="Delete Content Permanent"
-        warningText="Are you sure you want to permanently remove this asset from your creative portfolio? This action is irreversible and will purge all engagement data associated with this transmission."
+        isDeleting={isDeletingContent}
+        statusMessage={deleteStatusMsg}
+        errorMessage={deleteErrorMsg}
+        title="Hapus Konten Permanen"
+        warningText={
+          deletingContent?.type === "video"
+            ? "Video binary (jika tersimpan di database) dan seluruh metadata di Cloud Firestore akan dihapus permanen."
+            : "Konten ini akan dihapus secara permanen beserta seluruh data interaksi terkait."
+        }
         itemDetails={
           deletingContent && (
             <div className="flex flex-col gap-1">
@@ -2675,6 +3082,22 @@ export const ContentCreator: React.FC = () => {
           )
         }
       />
+
+      {showMediaPicker && (
+        <MediaLibrary
+          mode="picker"
+          filterType={mediaPickerFilter}
+          title={
+            mediaPickerFilter === "video"
+              ? "Pilih Video dari Media Library"
+              : mediaPickerFilter === "thumbnail"
+              ? "Pilih Thumbnail dari Media Library"
+              : "Pilih Media dari Media Library"
+          }
+          onSelect={handleSelectFromMediaLibrary}
+          onClose={() => setShowMediaPicker(false)}
+        />
+      )}
 
       <DeleteConfirmationModal
         isOpen={showClearTagsConfirm}

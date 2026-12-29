@@ -284,6 +284,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setFirestoreRole("USER");
           setUser(null);
           setToken(null);
+          setActivePath((prev) => (prev === "dashboard" ? "landing" : prev));
           await initDB({ uid: null, role: "USER" });
           if (!active) return;
           attachRealtime(null, "USER");
@@ -709,12 +710,53 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     // Security check: Only Super Admin can modify Media Approval settings
-    if (settings.mediaApproval && !isSuperAdmin) {
+    const currentSettingsSnapshot = db.settings.get();
+    const approvalChanged = Boolean(
+      settings.mediaApproval && (
+        (settings.mediaApproval.photo ?? currentSettingsSnapshot.mediaApproval.photo) !== currentSettingsSnapshot.mediaApproval.photo ||
+        (settings.mediaApproval.video ?? currentSettingsSnapshot.mediaApproval.video) !== currentSettingsSnapshot.mediaApproval.video ||
+        (settings.mediaApproval.blog ?? currentSettingsSnapshot.mediaApproval.blog) !== currentSettingsSnapshot.mediaApproval.blog
+      )
+    );
+    if (approvalChanged && !isSuperAdmin) {
       triggerToast("Access Denied 🔒", "Only Super Admin can modify Media Approval settings.", "error");
       return false;
     }
 
     const sanitizedSettings: Partial<SystemSettings> = { ...settings };
+    if (!isSuperAdmin) {
+      delete sanitizedSettings.mediaApproval;
+    }
+    if (sanitizedSettings.maxImageSizeMB !== undefined) {
+      const n = Number(sanitizedSettings.maxImageSizeMB);
+      if (!Number.isFinite(n) || n < 1 || n > 15) {
+        triggerToast("Batas Gambar Tidak Valid", "Max Image Limit harus di antara 1 MB sampai 15 MB.", "error");
+        return false;
+      }
+      sanitizedSettings.maxImageSizeMB = Math.round(n);
+    }
+    if (sanitizedSettings.maxVideoSizeMB !== undefined) {
+      const n = Number(sanitizedSettings.maxVideoSizeMB);
+      if (!Number.isFinite(n) || n < 1 || n > 30) {
+        triggerToast("Batas Video Tidak Valid", "Max Video Limit harus di antara 1 MB sampai 30 MB.", "error");
+        return false;
+      }
+      sanitizedSettings.maxVideoSizeMB = Math.round(n);
+    }
+    if (Array.isArray(sanitizedSettings.allowedFormats)) {
+      const cleaned = Array.from(
+        new Set(
+          sanitizedSettings.allowedFormats
+            .map((f) => String(f || "").trim().toLowerCase().replace(/^\./, ""))
+            .filter((f) => /^[a-z0-9]{2,8}$/.test(f))
+        )
+      ).slice(0, 30);
+      if (cleaned.length === 0) {
+        triggerToast("Format Tidak Valid", "Minimal harus ada 1 format file yang diizinkan.", "error");
+        return false;
+      }
+      sanitizedSettings.allowedFormats = cleaned;
+    }
     if (Object.prototype.hasOwnProperty.call(settings, "logoUrl")) {
       const logoCheck = validateLogoUrl(settings.logoUrl);
       if (!logoCheck.isValid) {

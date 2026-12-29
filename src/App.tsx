@@ -14,14 +14,15 @@ import { NotificationCenter } from "./components/NotificationCenter.js";
 import { UserDirectory } from "./components/UserDirectory.js";
 import { AdminWorkspace } from "./components/AdminWorkspace.js";
 import { ContentLightbox } from "./components/ContentLightbox.js";
+import { MediaLibrary } from "./components/MediaLibrary.js";
 import { X, Sparkles, CheckCircle, AlertTriangle, Info, BellRing, ShieldAlert } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
 // Nested Core App router
 const AppRouter: React.FC = () => {
   const { 
-    activePath: activeView, activeTab, toastAlerts, dismissToast, theme,
-    focusedContent, setFocusedContent, dbLoaded, systemSettings,
+    user, activePath: activeView, activeTab, toastAlerts, dismissToast, theme,
+    focusedContent, dbLoaded, systemSettings,
     isAdmin, isSuperAdmin, navigateTo
   } = useAppState();
 
@@ -35,6 +36,8 @@ const AppRouter: React.FC = () => {
         return <DashboardHome />;
       case "creator":
         return <ContentCreator />;
+      case "media":
+        return <MediaLibrary mode="page" />;
       case "tags":
         return <TagAnalytics />;
       case "profile":
@@ -139,6 +142,7 @@ const AppRouter: React.FC = () => {
         return <AuthPage initialIsAdmin={true} />;
       
       case "dashboard":
+        if (!user) return <LandingPage />;
         return (
           <DashboardLayout>
             {renderDashboardSubView()}
@@ -168,13 +172,7 @@ const AppRouter: React.FC = () => {
       {renderView()}
 
       {/* Unified focused publications modals lightbox */}
-      {focusedContent && (
-        <ContentLightbox 
-          type={focusedContent.type}
-          item={focusedContent.item}
-          onClose={() => setFocusedContent(null)}
-        />
-      )}
+      {focusedContent && <ContentLightbox />}
 
       {/* Minimalist single toast notification system */}
       {systemSettings?.enableFloatingToasts !== false && (

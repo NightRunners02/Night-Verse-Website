@@ -35,8 +35,22 @@ import { motion, AnimatePresence } from "motion/react";
 import { DeleteConfirmationModal } from "./DeleteConfirmationModal.js";
 import { db, refreshDB } from "../lib/db.js";
 import { RoleBadge } from "./RoleBadge.js";
+import { deleteVideoPermanently } from "../lib/storageService.js";
+import { useResolvedMediaUrl } from "../lib/firestoreMedia.js";
 
 type SortOption = "VIEWS" | "LIKES" | "COMMENTS" | "NEWEST" | "OLDEST" | "UPDATED";
+
+const ResolvedFeedImage: React.FC<{ src?: string; alt: string; className?: string }> = ({ src, alt, className }) => {
+  const { resolvedUrl } = useResolvedMediaUrl(src);
+  if (!resolvedUrl) return <div className="w-full h-full bg-slate-900 animate-pulse" />;
+  return <img src={resolvedUrl} alt={alt} className={className} />;
+};
+
+const ResolvedFeedVideo: React.FC<{ src?: string; className?: string }> = ({ src, className }) => {
+  const { resolvedUrl } = useResolvedMediaUrl(src);
+  if (!resolvedUrl) return <div className="w-full h-full bg-slate-950 animate-pulse" />;
+  return <video src={resolvedUrl} muted playsInline preload="metadata" className={className} />;
+};
 
 const ExpandableDescription: React.FC<{ text: string }> = ({ text }) => {
   const [isExpanded, setIsExpanded] = useState(false);
@@ -120,7 +134,7 @@ const ExploreCard: React.FC<ExploreCardProps> = ({ item, onSelect, onAdminDelete
           />
         )}
         {item.itemType === "photo" && (
-          <img 
+          <ResolvedFeedImage 
             src={item.url || undefined} 
             alt={item.title} 
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
@@ -129,17 +143,14 @@ const ExploreCard: React.FC<ExploreCardProps> = ({ item, onSelect, onAdminDelete
         {item.itemType === "video" && (
           <div className="relative w-full h-full bg-slate-950">
             {item.thumbnailUrl ? (
-              <img 
+              <ResolvedFeedImage 
                 src={item.thumbnailUrl} 
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-85" 
                 alt={item.title} 
               />
             ) : item.sourceType !== "EMBED" && item.url ? (
-              <video 
+              <ResolvedFeedVideo 
                 src={item.url}
-                muted
-                playsInline
-                preload="metadata"
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-85"
               />
             ) : (
@@ -335,19 +346,33 @@ export const ExploreFeed: React.FC = () => {
     setContentToDelete(item);
   };
 
-  const confirmAdminDelete = () => {
-    if (!contentToDelete) return;
+  const confirmAdminDelete = async (): Promise<boolean> => {
+    if (!contentToDelete || !user) return false;
     
-    // Perform local database deletion
-    if (contentToDelete.itemType === "blog") db.blogs.delete(contentToDelete.id);
-    if (contentToDelete.itemType === "photo") db.photos.delete(contentToDelete.id);
-    if (contentToDelete.itemType === "video") db.videos.delete(contentToDelete.id);
+    if (contentToDelete.itemType === "video") {
+      const targetVideo = db.videos.get(contentToDelete.id) || contentToDelete;
+      const res = await deleteVideoPermanently({
+        video: targetVideo,
+        currentUser: user,
+        isStaff: user.role === "ADMIN" || user.role === "SUPER_ADMIN",
+      });
+      if (!res.ok) {
+        triggerToast("Gagal Menghapus Video", res.error || "Terjadi kesalahan saat menghapus.", "error");
+        return false;
+      }
+      db.videos.delete(contentToDelete.id);
+    } else if (contentToDelete.itemType === "blog") {
+      db.blogs.delete(contentToDelete.id);
+    } else if (contentToDelete.itemType === "photo") {
+      db.photos.delete(contentToDelete.id);
+    }
     
-    if (user) db.logs.add("DELETE_CONTENT", `Admin purged asset ${contentToDelete.id}`, user.username);
+    db.logs.add("DELETE_CONTENT", `Admin purged asset ${contentToDelete.id}`, user.username);
     
-    triggerToast("Content Deleted", "Asset purged via override and saved to local registry.", "success");
+    triggerToast("Content Deleted", "Asset dan file terkait berhasil dihapus permanen dari Firebase.", "success");
     loadExplorePayload();
     setContentToDelete(null);
+    return true;
   };
 
   const loadExplorePayload = () => {
@@ -412,7 +437,7 @@ export const ExploreFeed: React.FC = () => {
     setIsSyncing(true);
     await refreshDB();
     loadExplorePayload();
-    triggerToast("Feed Synchronized", "Pulled live content catalog from SQL database", "success");
+    triggerToast("Feed Synchronized", "Pulled live content catalog from Firebase Firestore", "success");
   };
 
   // Compile publication items
