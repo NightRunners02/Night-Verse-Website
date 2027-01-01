@@ -88,7 +88,7 @@ service cloud.firestore {
         ('maxImageSizeMB' in get(/databases/$(database)/documents/site_settings/global).data) &&
         get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB is number &&
         get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB >= 1 &&
-        get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB <= 15
+        get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB <= 2048
         ? get(/databases/$(database)/documents/site_settings/global).data.maxImageSizeMB * 1048576
         : 5242880;
     }
@@ -98,7 +98,7 @@ service cloud.firestore {
         ('maxVideoSizeMB' in get(/databases/$(database)/documents/site_settings/global).data) &&
         get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB is number &&
         get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB >= 1 &&
-        get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB <= 30
+        get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB <= 10240
         ? get(/databases/$(database)/documents/site_settings/global).data.maxVideoSizeMB * 1048576
         : 26214400;
     }
@@ -298,16 +298,20 @@ service cloud.firestore {
         isStr(request.resource.data.logoText, 1, 80) &&
         isOptStr(request.resource.data, 'logoUrl', 400000) &&
         isOptStr(request.resource.data, 'faviconUrl', 400000) &&
-        (!('maxImageSizeMB' in request.resource.data) || (request.resource.data.maxImageSizeMB is number && request.resource.data.maxImageSizeMB >= 1 && request.resource.data.maxImageSizeMB <= 15)) &&
-        (!('maxVideoSizeMB' in request.resource.data) || (request.resource.data.maxVideoSizeMB is number && request.resource.data.maxVideoSizeMB >= 1 && request.resource.data.maxVideoSizeMB <= 30)) &&
+        (!('maxImageSizeMB' in request.resource.data) || (request.resource.data.maxImageSizeMB is number && request.resource.data.maxImageSizeMB >= 1 && request.resource.data.maxImageSizeMB <= 2048)) &&
+        (!('maxVideoSizeMB' in request.resource.data) || (request.resource.data.maxVideoSizeMB is number && request.resource.data.maxVideoSizeMB >= 1 && request.resource.data.maxVideoSizeMB <= 10240)) &&
+        isOptStr(request.resource.data, 'uploadConfigUpdatedAt', 64) &&
+        isOptStr(request.resource.data, 'uploadConfigUpdatedBy', 120) &&
         isOptList(request.resource.data, 'allowedFormats', 30);
       allow update: if isValidId(settingId) && isAdmin() &&
         isStr(request.resource.data.websiteName, 1, 120) &&
         isStr(request.resource.data.logoText, 1, 80) &&
         isOptStr(request.resource.data, 'logoUrl', 400000) &&
         isOptStr(request.resource.data, 'faviconUrl', 400000) &&
-        (!('maxImageSizeMB' in request.resource.data) || (request.resource.data.maxImageSizeMB is number && request.resource.data.maxImageSizeMB >= 1 && request.resource.data.maxImageSizeMB <= 15)) &&
-        (!('maxVideoSizeMB' in request.resource.data) || (request.resource.data.maxVideoSizeMB is number && request.resource.data.maxVideoSizeMB >= 1 && request.resource.data.maxVideoSizeMB <= 30)) &&
+        (!('maxImageSizeMB' in request.resource.data) || (request.resource.data.maxImageSizeMB is number && request.resource.data.maxImageSizeMB >= 1 && request.resource.data.maxImageSizeMB <= 2048)) &&
+        (!('maxVideoSizeMB' in request.resource.data) || (request.resource.data.maxVideoSizeMB is number && request.resource.data.maxVideoSizeMB >= 1 && request.resource.data.maxVideoSizeMB <= 10240)) &&
+        isOptStr(request.resource.data, 'uploadConfigUpdatedAt', 64) &&
+        isOptStr(request.resource.data, 'uploadConfigUpdatedBy', 120) &&
         isOptList(request.resource.data, 'allowedFormats', 30) &&
         (
           isSuperAdmin() ||
@@ -387,7 +391,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 8. Comments
+    // 8. Comments (Strict ownership across all roles; status-only moderation)
     // =========================================================================
     match /comments/{commentId} {
       allow get: if isValidId(commentId);
@@ -395,14 +399,45 @@ service cloud.firestore {
       allow create: if isValidId(commentId) && isVerified() &&
         request.resource.data.userId == request.auth.uid &&
         isStr(request.resource.data.contentId, 1, 128) &&
-        isStr(request.resource.data.message, 1, 3000) &&
-        request.resource.data.status in ['ACTIVE', 'HIDDEN', 'DELETED'];
-      allow update: if isValidId(commentId) && isVerified() &&
-        (isOwner(resource.data.userId) || isModeratorOrAbove()) &&
-        request.resource.data.userId == resource.data.userId &&
-        isStr(request.resource.data.message, 1, 3000);
-      allow delete: if isValidId(commentId) && isVerified() &&
-        (isOwner(resource.data.userId) || isModeratorOrAbove());
+        (!('contentType' in request.resource.data) || request.resource.data.contentType in ['blog', 'photo', 'video']) &&
+        isStr(request.resource.data.message, 1, 2000) &&
+        (!('commentText' in request.resource.data) || (
+          isStr(request.resource.data.commentText, 1, 2000) &&
+          request.resource.data.commentText == request.resource.data.message
+        )) &&
+        isOptStr(request.resource.data, 'username', 120) &&
+        isOptStr(request.resource.data, 'userName', 120) &&
+        isOptStr(request.resource.data, 'userPhoto', 200000) &&
+        isOptStr(request.resource.data, 'userRole', 40) &&
+        (!('isEdited' in request.resource.data) || request.resource.data.isEdited == false) &&
+        request.resource.data.status == 'ACTIVE' &&
+        isOptStr(request.resource.data, 'createdAt', 64) &&
+        isOptStr(request.resource.data, 'updatedAt', 64);
+      allow update: if isValidId(commentId) && isVerified() && (
+        (
+          isOwner(resource.data.userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.contentId == resource.data.contentId &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['message', 'commentText', 'updatedAt', 'isEdited']) &&
+          isStr(request.resource.data.message, 1, 2000) &&
+          (!('commentText' in request.resource.data) || (
+            isStr(request.resource.data.commentText, 1, 2000) &&
+            request.resource.data.commentText == request.resource.data.message
+          )) &&
+          request.resource.data.isEdited == true &&
+          isOptStr(request.resource.data, 'updatedAt', 64)
+        ) ||
+        (
+          isModeratorOrAbove() &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.contentId == resource.data.contentId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          request.resource.data.status in ['ACTIVE', 'HIDDEN', 'DELETED'] &&
+          isOptStr(request.resource.data, 'updatedAt', 64)
+        )
+      );
+      allow delete: if isValidId(commentId) && isVerified() && isOwner(resource.data.userId);
     }
 
     // =========================================================================
@@ -630,7 +665,7 @@ service cloud.firestore {
         isOptStr(request.resource.data, 'thumbnailURL', 2048) &&
         isOptStr(request.resource.data, 'thumbnailStoragePath', 512);
       allow delete: if isValidId(assetId) && isVerified() &&
-        (isOwner(resource.data.ownerId) || isAdmin());
+        isOwner(resource.data.ownerId);
 
       match /chunks/{chunkId} {
         allow get: if isValidId(assetId) && isValidId(chunkId) && (
@@ -663,7 +698,7 @@ service cloud.firestore {
           request.resource.data.data.size() <= 600000 &&
           request.resource.data.sizeBytes == request.resource.data.data.size();
         allow delete: if isValidId(assetId) && isValidId(chunkId) && isVerified() &&
-          (isOwner(resource.data.ownerId) || isAdmin());
+          isOwner(resource.data.ownerId);
       }
     }
   }

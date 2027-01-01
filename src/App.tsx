@@ -15,8 +15,9 @@ import { UserDirectory } from "./components/UserDirectory.js";
 import { AdminWorkspace } from "./components/AdminWorkspace.js";
 import { ContentLightbox } from "./components/ContentLightbox.js";
 import { MediaLibrary } from "./components/MediaLibrary.js";
-import { X, Sparkles, CheckCircle, AlertTriangle, Info, BellRing, ShieldAlert } from "lucide-react";
+import { X, Sparkles, CheckCircle, AlertTriangle, Info, BellRing, ShieldAlert, ExternalLink } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { onFirestoreQuotaChange, FIRESTORE_UPGRADE_URL } from "./lib/firebase.js";
 
 // Nested Core App router
 const AppRouter: React.FC = () => {
@@ -25,6 +26,17 @@ const AppRouter: React.FC = () => {
     focusedContent, dbLoaded, systemSettings,
     isAdmin, isSuperAdmin, navigateTo
   } = useAppState();
+  const [quotaExceeded, setQuotaExceeded] = React.useState(false);
+  const [quotaMessage, setQuotaMessage] = React.useState<string | null>(null);
+  const [dismissedQuotaBanner, setDismissedQuotaBanner] = React.useState(false);
+
+  React.useEffect(() => {
+    return onFirestoreQuotaChange((exceeded, msg) => {
+      setQuotaExceeded(exceeded);
+      setQuotaMessage(msg);
+      if (!exceeded) setDismissedQuotaBanner(false);
+    });
+  }, []);
 
   // Route sub-views in dashboard
   const renderDashboardSubView = () => {
@@ -168,6 +180,43 @@ const AppRouter: React.FC = () => {
       theme === "dark" ? "sky-dark-canvas" : "sky-light-canvas"
     }`} id="nightverse-main-containment-bounds">
       
+      {quotaExceeded && !dismissedQuotaBanner && (
+        <div
+          role="alert"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[9998] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border border-amber-500/40 bg-slate-950/95 px-4 py-3 text-amber-100 shadow-2xl backdrop-blur-xl"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="min-w-0 flex-1 text-xs leading-relaxed">
+              <p className="font-semibold text-amber-200">
+                Kuota Baca Harian Firestore Tercapai
+              </p>
+              <p className="mt-0.5 text-amber-100/80">
+                {quotaMessage ||
+                  "Kuota gratis harian database Firestore telah habis dan akan direset otomatis pukul 00:00 waktu Pasifik."}
+              </p>
+              <a
+                href={FIRESTORE_UPGRADE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1.5 inline-flex items-center gap-1 font-medium text-amber-300 underline underline-offset-2 hover:text-amber-200"
+              >
+                Buka Firebase Console untuk Upgrade Database
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedQuotaBanner(true)}
+              aria-label="Tutup peringatan kuota"
+              className="rounded-lg p-1 text-amber-300/70 transition-colors hover:bg-amber-500/15 hover:text-amber-100 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Route Views render workspace */}
       {renderView()}
 

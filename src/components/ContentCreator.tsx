@@ -841,10 +841,16 @@ export const ContentCreator: React.FC = () => {
 
   const handleThumbUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
-      triggerToast("Invalid Format", "Please select a valid image file (JPG, PNG, WEBP).", "error");
+    const validationError = validateImageFile(
+      file,
+      uploadLimits.maxImageMB,
+      uploadLimits.allowedImageExts
+    );
+    if (validationError) {
+      triggerToast("Upload Thumbnail Gagal", validationError, "error");
       return;
     }
 
@@ -1771,7 +1777,7 @@ export const ContentCreator: React.FC = () => {
                                 <CloudUpload className={`w-12 h-12 mb-4 transition-all ${isUploading ? 'text-purple-400 animate-bounce' : 'text-slate-700 group-hover:text-purple-500'}`} />
                                 <p className="text-sm font-bold text-slate-300">Drag Foto atau Video Cover Blog ke sini</p>
                                 <p className="text-[11px] text-slate-500 mt-1 font-mono">
-                                  Maks. {uploadLimits.maxImageMB} MB Foto • {uploadLimits.maxVideoMB} MB Video • Thumbnail otomatis tersimpan di Firestore
+                                  Maks. {uploadLimits.maxImageLabel} Foto • {uploadLimits.maxVideoLabel} Video • Thumbnail otomatis tersimpan di Firestore
                                 </p>
                               </div>
 
@@ -1787,7 +1793,7 @@ export const ContentCreator: React.FC = () => {
                                   <CloudUpload className="w-4 h-4" /> Pilih Foto / Video
                                 </button>
                                 <p className="text-[10px] text-slate-500 mt-2 font-mono text-center">
-                                  Maks. {uploadLimits.maxImageMB} MB Foto / {uploadLimits.maxVideoMB} MB Video
+                                  Maks. {uploadLimits.maxImageLabel} Foto / {uploadLimits.maxVideoLabel} Video
                                 </p>
                               </div>
                             </div>
@@ -2141,8 +2147,8 @@ export const ContentCreator: React.FC = () => {
                                        <p className="text-[11px] text-slate-600 mt-1">Select file from device or drag into buffer</p>
                                        <p className="text-[9px] text-slate-500 mt-4 font-mono px-3 py-1 bg-slate-900/50 rounded-lg border border-slate-800/50 uppercase">
                                          {activeMediaTab === "photo"
-                                           ? `Compatible: ${uploadLimits.allowedImageExts.map((e) => e.toUpperCase()).join(", ")} (Maks. ${uploadLimits.maxImageMB} MB • System Settings)`
-                                           : `Compatible: ${uploadLimits.allowedVideoExts.map((e) => e.toUpperCase()).join(", ")} (Maks. ${uploadLimits.maxVideoMB} MB • System Settings)`}
+                                           ? `Compatible: ${uploadLimits.allowedImageExts.map((e) => e.toUpperCase()).join(", ")} (Maks. ${uploadLimits.maxImageLabel} • System Settings)`
+                                           : `Compatible: ${uploadLimits.allowedVideoExts.map((e) => e.toUpperCase()).join(", ")} (Maks. ${uploadLimits.maxVideoLabel} • System Settings)`}
                                        </p>
                                     </div>
                                  </div>

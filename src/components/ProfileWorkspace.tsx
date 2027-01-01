@@ -28,6 +28,7 @@ import { useAppState } from "../context/AppState.js";
 import { db } from "../lib/db.js";
 import { STORAGE_KEYS } from "../lib/firestoreService.js";
 import { compressImageFile } from "../lib/imageUtils.js";
+import { getEffectiveUploadLimits, validateImageFile } from "../lib/storageService.js";
 import { motion } from "motion/react";
 import { RoleBadge } from "./RoleBadge.js";
 
@@ -35,7 +36,8 @@ type ThemePref = "dark-cosmic" | "light-neon" | "cyberpunk" | "monochrome-slate"
 type LangPref = "en" | "id" | "jp" | "fr" | "es" | "kr";
 
 export const ProfileWorkspace: React.FC<{ onCancel?: () => void }> = ({ onCancel }) => {
-  const { user, triggerToast, updateLocalProfile, navigateTo, createNotification, triggerDBSync } = useAppState();
+  const { user, triggerToast, updateLocalProfile, navigateTo, createNotification, triggerDBSync, systemSettings } = useAppState();
+  const uploadLimits = getEffectiveUploadLimits(systemSettings);
 
   // Form Fields State
   const [fullName, setFullName] = useState("");
@@ -139,24 +141,54 @@ export const ProfileWorkspace: React.FC<{ onCancel?: () => void }> = ({ onCancel
     }
   }, [user]);
 
-  // Handle local Avatar selection (compressed for SQL JSONB persistence)
+  // Handle local Avatar selection (validated against Admin System Settings limit)
   const handleAvatarSelection = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    const validationError = validateImageFile(
+      file,
+      uploadLimits.maxImageMB,
+      uploadLimits.allowedImageExts
+    );
+    if (validationError) {
+      triggerToast("Upload Gagal", validationError, "error");
+      return;
+    }
     try {
-      const compressed = await compressImageFile(file, { maxWidth: 512, maxHeight: 512, quality: 0.82 });
+      const compressed = await compressImageFile(file, {
+        maxWidth: 512,
+        maxHeight: 512,
+        quality: 0.82,
+        maxGifBytes: uploadLimits.maxImageMB * 1024 * 1024,
+      });
       setAvatarUrl(compressed);
     } catch (err: any) {
       triggerToast("Upload Gagal", err?.message || "Gagal memproses foto avatar.", "error");
     }
   };
 
-  // Handle local Cover Banner selection (compressed for SQL JSONB persistence)
+  // Handle local Cover Banner selection (validated against Admin System Settings limit)
   const handleBannerSelection = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    const validationError = validateImageFile(
+      file,
+      uploadLimits.maxImageMB,
+      uploadLimits.allowedImageExts
+    );
+    if (validationError) {
+      triggerToast("Upload Gagal", validationError, "error");
+      return;
+    }
     try {
-      const compressed = await compressImageFile(file, { maxWidth: 1400, maxHeight: 600, quality: 0.8 });
+      const compressed = await compressImageFile(file, {
+        maxWidth: 1400,
+        maxHeight: 600,
+        quality: 0.8,
+        maxGifBytes: uploadLimits.maxImageMB * 1024 * 1024,
+      });
       setBannerUrl(compressed);
     } catch (err: any) {
       triggerToast("Upload Gagal", err?.message || "Gagal memproses gambar banner.", "error");

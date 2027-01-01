@@ -8,11 +8,56 @@ export const FIRESTORE_STORAGE_PATH_PREFIX = "firestore://media_assets/";
 
 // 512 KiB raw binary Bytes per chunk document (safely below Firestore's 1 MiB doc limit)
 export const FIRESTORE_CHUNK_SIZE = 512 * 1024;
-export const MAX_FIRESTORE_VIDEO_MB = 25;
-export const MAX_FIRESTORE_IMAGE_MB = 5;
-export const HARD_MAX_FIRESTORE_VIDEO_MB = 30;
-export const HARD_MAX_FIRESTORE_IMAGE_MB = 15;
 export const MAX_FIRESTORE_CHUNKS = 64;
+export const FIRESTORE_BINARY_CEILING_MB = Math.floor((MAX_FIRESTORE_CHUNKS * FIRESTORE_CHUNK_SIZE) / (1024 * 1024)); // 32 MB
+
+// Default upload limits (aligned with Firestore chunked binary storage capacity)
+export const DEFAULT_MAX_PHOTO_SIZE_MB = 5;
+export const DEFAULT_MAX_VIDEO_SIZE_MB = 25;
+export const MAX_FIRESTORE_IMAGE_MB = DEFAULT_MAX_PHOTO_SIZE_MB;
+export const MAX_FIRESTORE_VIDEO_MB = DEFAULT_MAX_VIDEO_SIZE_MB;
+
+// Maximum policy values an Admin can configure in System Settings (stored in MB; 1 GB = 1024 MB)
+export const ADMIN_MAX_CONFIGURABLE_PHOTO_MB = 2048; // 2 GB
+export const ADMIN_MAX_CONFIGURABLE_VIDEO_MB = 10240; // 10 GB
+
+export type UploadSizeUnit = "MB" | "GB";
+
+export function formatUploadLimitMB(mb: number): string {
+  const safe = Number.isFinite(mb) && mb > 0 ? mb : 1;
+  if (safe >= 1024) {
+    const gb = safe / 1024;
+    const formatted = Number.isInteger(gb) ? String(gb) : gb.toFixed(gb % 0.5 === 0 ? 1 : 2).replace(/\.?0+$/, "");
+    return `${formatted} GB`;
+  }
+  const rounded = Number.isInteger(safe) ? String(safe) : safe.toFixed(1).replace(/\.0$/, "");
+  return `${rounded} MB`;
+}
+
+export function splitMBToDisplay(mb: number): { value: number; unit: UploadSizeUnit } {
+  const safe = Number.isFinite(mb) && mb > 0 ? mb : 1;
+  if (safe >= 1024 && safe % 1024 === 0) {
+    return { value: safe / 1024, unit: "GB" };
+  }
+  if (safe >= 1024 && safe % 256 === 0) {
+    return { value: Number((safe / 1024).toFixed(2)), unit: "GB" };
+  }
+  return { value: Math.round(safe), unit: "MB" };
+}
+
+export function toMBFromUnit(value: number, unit: UploadSizeUnit): number {
+  const raw = Number(value);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.round(unit === "GB" ? raw * 1024 : raw);
+}
+
+export function buildPhotoLimitExceededMessage(maxMB: number): string {
+  return `Upload gagal. Ukuran file foto melebihi batas maksimal ${formatUploadLimitMB(maxMB)} yang ditetapkan oleh Admin.`;
+}
+
+export function buildVideoLimitExceededMessage(maxMB: number): string {
+  return `Upload gagal. Ukuran file video melebihi batas maksimal ${formatUploadLimitMB(maxMB)} yang ditetapkan oleh Admin.`;
+}
 
 interface CachedEntry {
   objectUrl: string;
@@ -163,52 +208,131 @@ export async function resolveFirestoreMediaUrl(
 }
 
 /**
+ * Unified media field priority shared by LandingPage, ExploreFeed, and ContentLightbox
+ * so cards and lightboxes always resolve the exact same persistent source order.
+ */
+export function getMediaImageCandidates(
+  item: Record<string, any> | null | undefined,
+  contentType?: "photo" | "blog" | "video" | string
+): string[] {
+  if (!item) return [];
+  const kind = String(contentType || item.itemType || item.type || "photo").toLowerCase();
+  const extraMediaUrls = Array.isArray(item.mediaUrls) ? item.mediaUrls : [];
+  const rawList: Array<unknown> =
+    kind === "blog"
+      ? [
+          item.thumbnailUrl,
+          item.thumbnailURL,
+          item.thumbnail,
+          item.coverUrl,
+          item.imageUrl,
+          item.url,
+          item.downloadURL,
+          item.mediaUrl,
+          ...extraMediaUrls,
+        ]
+      : kind === "video"
+      ? [
+          item.thumbnailUrl,
+          item.thumbnailURL,
+          item.thumbnail,
+          item.coverUrl,
+          item.posterUrl,
+        ]
+      : [
+          item.url,
+          item.downloadURL,
+          item.mediaUrl,
+          item.imageUrl,
+          item.thumbnailUrl,
+          item.thumbnailURL,
+          item.thumbnail,
+          ...extraMediaUrls,
+        ];
+
+  const seen = new Set<string>();
+  const persistent: string[] = [];
+  const blobs: string[] = [];
+
+  for (const val of rawList) {
+    if (typeof val !== "string") continue;
+    const trimmed = val.trim();
+    if (
+      !trimmed ||
+      trimmed === "undefined" ||
+      trimmed === "null" ||
+      trimmed === "about:blank"
+    ) {
+      continue;
+    }
+    if (trimmed.startsWith("data:video/")) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    if (trimmed.startsWith("blob:")) {
+      blobs.push(trimmed);
+    } else {
+      persistent.push(trimmed);
+    }
+  }
+
+  // Prefer persistent URLs (firestore-media://, https://, /, data:image/) over session-scoped blob: URLs
+  return persistent.length > 0 ? persistent : blobs;
+}
+
+/**
  * React hook that resolves a `firestore-media://` URL to a playable Blob URL.
  * Returns external URLs immediately without any network call.
+ * Calling `retry()` evicts any cached Blob URL for that asset and re-fetches from Firestore.
  */
 export function useResolvedMediaUrl(
   url?: string | null,
   mimeTypeHint?: string
-): { resolvedUrl: string; loading: boolean; error: string | null } {
+): { resolvedUrl: string; loading: boolean; error: string | null; retry: () => void } {
+  const [retryTick, setRetryTick] = useState(0);
   const isFs = isFirestoreMediaUrl(url);
   const assetId = isFs ? extractFirestoreMediaId(url) : null;
-  const cached = assetId ? resolvedUrlCache.get(assetId)?.objectUrl : undefined;
+  const cached = assetId && retryTick === 0 ? resolvedUrlCache.get(assetId)?.objectUrl : undefined;
 
   const [state, setState] = useState<{
     source: string;
     resolvedUrl: string;
     loading: boolean;
     error: string | null;
+    tick: number;
   }>(() => ({
     source: url || "",
     resolvedUrl: isFs ? cached || "" : url || "",
     loading: Boolean(isFs && !cached),
     error: null,
+    tick: 0,
   }));
 
   useEffect(() => {
     const src = url || "";
     if (!src) {
-      setState({ source: "", resolvedUrl: "", loading: false, error: null });
+      setState({ source: "", resolvedUrl: "", loading: false, error: null, tick: retryTick });
       return;
     }
     if (!isFirestoreMediaUrl(src)) {
-      setState({ source: src, resolvedUrl: src, loading: false, error: null });
+      setState({ source: src, resolvedUrl: src, loading: false, error: null, tick: retryTick });
       return;
     }
     const id = extractFirestoreMediaId(src);
-    const hit = id ? resolvedUrlCache.get(id)?.objectUrl : undefined;
+    if (retryTick > 0 && id) {
+      evictFirestoreMediaCache(id);
+    }
+    const hit = id && retryTick === 0 ? resolvedUrlCache.get(id)?.objectUrl : undefined;
     if (hit) {
-      setState({ source: src, resolvedUrl: hit, loading: false, error: null });
+      setState({ source: src, resolvedUrl: hit, loading: false, error: null, tick: retryTick });
       return;
     }
 
     let cancelled = false;
-    setState({ source: src, resolvedUrl: "", loading: true, error: null });
+    setState({ source: src, resolvedUrl: "", loading: true, error: null, tick: retryTick });
     resolveFirestoreMediaUrl(src, mimeTypeHint)
       .then((objectUrl) => {
         if (!cancelled) {
-          setState({ source: src, resolvedUrl: objectUrl, loading: false, error: null });
+          setState({ source: src, resolvedUrl: objectUrl, loading: false, error: null, tick: retryTick });
         }
       })
       .catch((err: any) => {
@@ -218,6 +342,7 @@ export function useResolvedMediaUrl(
             resolvedUrl: "",
             loading: false,
             error: err?.message || "Gagal memuat media dari Firestore.",
+            tick: retryTick,
           });
         }
       });
@@ -225,11 +350,19 @@ export function useResolvedMediaUrl(
     return () => {
       cancelled = true;
     };
-  }, [url, mimeTypeHint]);
+  }, [url, mimeTypeHint, retryTick]);
 
+  const retry = () => {
+    const id = extractFirestoreMediaId(url);
+    if (id) evictFirestoreMediaCache(id);
+    setRetryTick((t) => t + 1);
+  };
+
+  const isFresh = state.source === (url || "") && state.tick === retryTick;
   return {
-    resolvedUrl: state.source === (url || "") ? state.resolvedUrl : isFs ? cached || "" : url || "",
-    loading: state.source === (url || "") ? state.loading : Boolean(isFs && !cached),
-    error: state.source === (url || "") ? state.error : null,
+    resolvedUrl: isFresh ? state.resolvedUrl : isFs ? cached || "" : url || "",
+    loading: isFresh ? state.loading : Boolean(isFs && !cached),
+    error: isFresh ? state.error : null,
+    retry,
   };
 }

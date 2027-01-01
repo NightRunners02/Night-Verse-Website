@@ -29,7 +29,11 @@ export async function compressImageFile(file: File, options: CompressOptions): P
   // Keep GIF animations intact if size is reasonable
   if (file.type === "image/gif") {
     if (file.size > maxGifBytes) {
-      throw new Error(`Ukuran GIF terlalu besar (maksimal ${(maxGifBytes / (1024 * 1024)).toFixed(1)} MB).`);
+      const limitMB = maxGifBytes / (1024 * 1024);
+      const label = limitMB >= 1024
+        ? `${Number((limitMB / 1024).toFixed(2))} GB`
+        : `${Number(limitMB.toFixed(1))} MB`;
+      throw new Error(`Upload gagal. Ukuran file foto melebihi batas maksimal ${label} yang ditetapkan oleh Admin.`);
     }
     return readAsDataUrl(file);
   }

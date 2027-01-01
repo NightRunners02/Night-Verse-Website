@@ -1,6 +1,7 @@
 import {
   Bytes,
   doc,
+  getDoc,
   setDoc,
   deleteDoc,
   collection,
@@ -14,11 +15,15 @@ import { firestoreDb, auth, isFirebaseConfigured, handleFirestoreError, Operatio
 import { COLLECTIONS, sanitizeForFirestore } from "./firestore.js";
 import {
   FIRESTORE_CHUNK_SIZE,
-  MAX_FIRESTORE_VIDEO_MB,
-  MAX_FIRESTORE_IMAGE_MB,
-  HARD_MAX_FIRESTORE_VIDEO_MB,
-  HARD_MAX_FIRESTORE_IMAGE_MB,
+  FIRESTORE_BINARY_CEILING_MB,
+  DEFAULT_MAX_VIDEO_SIZE_MB,
+  DEFAULT_MAX_PHOTO_SIZE_MB,
+  ADMIN_MAX_CONFIGURABLE_VIDEO_MB,
+  ADMIN_MAX_CONFIGURABLE_PHOTO_MB,
   MAX_FIRESTORE_CHUNKS,
+  formatUploadLimitMB,
+  buildPhotoLimitExceededMessage,
+  buildVideoLimitExceededMessage,
   buildFirestoreMediaUrl,
   buildFirestoreStoragePath,
   extractFirestoreMediaId,
@@ -95,6 +100,9 @@ export function formatBytes(bytes: number): string {
 export interface EffectiveUploadLimits {
   maxImageMB: number;
   maxVideoMB: number;
+  maxImageLabel: string;
+  maxVideoLabel: string;
+  binaryCeilingMB: number;
   allowedImageExts: string[];
   allowedVideoExts: string[];
   allowedAllExts: string[];
@@ -104,11 +112,11 @@ export function getEffectiveUploadLimits(settings?: Partial<SystemSettings> | nu
   const rawImg = Number(settings?.maxImageSizeMB);
   const rawVid = Number(settings?.maxVideoSizeMB);
   const maxImageMB = Number.isFinite(rawImg) && rawImg > 0
-    ? Math.min(HARD_MAX_FIRESTORE_IMAGE_MB, Math.max(1, rawImg))
-    : MAX_FIRESTORE_IMAGE_MB;
+    ? Math.min(ADMIN_MAX_CONFIGURABLE_PHOTO_MB, Math.max(1, rawImg))
+    : DEFAULT_MAX_PHOTO_SIZE_MB;
   const maxVideoMB = Number.isFinite(rawVid) && rawVid > 0
-    ? Math.min(HARD_MAX_FIRESTORE_VIDEO_MB, Math.max(1, rawVid))
-    : MAX_FIRESTORE_VIDEO_MB;
+    ? Math.min(ADMIN_MAX_CONFIGURABLE_VIDEO_MB, Math.max(1, rawVid))
+    : DEFAULT_MAX_VIDEO_SIZE_MB;
 
   const configured = Array.isArray(settings?.allowedFormats) && settings!.allowedFormats!.length > 0
     ? settings!.allowedFormats!.map((f) => String(f || "").trim().toLowerCase().replace(/^\./, "")).filter(Boolean)
@@ -126,15 +134,24 @@ export function getEffectiveUploadLimits(settings?: Partial<SystemSettings> | nu
   const allowedVideoExts = configuredVideos.length > 0 ? configuredVideos : [...ALLOWED_VIDEO_EXTS];
   const allowedAllExts = Array.from(new Set([...allowedImageExts, ...allowedVideoExts]));
 
-  return { maxImageMB, maxVideoMB, allowedImageExts, allowedVideoExts, allowedAllExts };
+  return {
+    maxImageMB,
+    maxVideoMB,
+    maxImageLabel: formatUploadLimitMB(maxImageMB),
+    maxVideoLabel: formatUploadLimitMB(maxVideoMB),
+    binaryCeilingMB: FIRESTORE_BINARY_CEILING_MB,
+    allowedImageExts,
+    allowedVideoExts,
+    allowedAllExts,
+  };
 }
 
 export function validateVideoFile(
   file: File,
-  maxSizeMB = MAX_FIRESTORE_VIDEO_MB,
+  maxSizeMB = DEFAULT_MAX_VIDEO_SIZE_MB,
   allowedExts: string[] = ALLOWED_VIDEO_EXTS
 ): string | null {
-  const safeMaxMB = Math.min(HARD_MAX_FIRESTORE_VIDEO_MB, Math.max(1, maxSizeMB));
+  const safeMaxMB = Math.min(ADMIN_MAX_CONFIGURABLE_VIDEO_MB, Math.max(1, Number(maxSizeMB) || DEFAULT_MAX_VIDEO_SIZE_MB));
   const ext = getFileExtension(file.name, "");
   const effectiveExts = allowedExts.length > 0 ? allowedExts : ALLOWED_VIDEO_EXTS;
   const isMimeOk =
@@ -149,17 +166,17 @@ export function validateVideoFile(
     return "File video kosong atau tidak dapat dibaca.";
   }
   if (file.size > maxBytes) {
-    return `Ukuran video (${formatBytes(file.size)}) melebihi batas System Settings (${safeMaxMB} MB).`;
+    return buildVideoLimitExceededMessage(safeMaxMB);
   }
   return null;
 }
 
 export function validateImageFile(
   file: File,
-  maxSizeMB = MAX_FIRESTORE_IMAGE_MB,
+  maxSizeMB = DEFAULT_MAX_PHOTO_SIZE_MB,
   allowedExts: string[] = ALLOWED_IMAGE_EXTS
 ): string | null {
-  const safeMaxMB = Math.min(HARD_MAX_FIRESTORE_IMAGE_MB, Math.max(1, maxSizeMB));
+  const safeMaxMB = Math.min(ADMIN_MAX_CONFIGURABLE_PHOTO_MB, Math.max(1, Number(maxSizeMB) || DEFAULT_MAX_PHOTO_SIZE_MB));
   const ext = getFileExtension(file.name, "");
   const effectiveExts = allowedExts.length > 0 ? allowedExts : ALLOWED_IMAGE_EXTS;
   const isMimeOk =
@@ -174,7 +191,7 @@ export function validateImageFile(
     return "File gambar kosong atau tidak dapat dibaca.";
   }
   if (file.size > maxBytes) {
-    return `Ukuran gambar (${formatBytes(file.size)}) melebihi batas System Settings (${safeMaxMB} MB).`;
+    return buildPhotoLimitExceededMessage(safeMaxMB);
   }
   return null;
 }
@@ -200,8 +217,8 @@ export async function checkVideoDbStatus(): Promise<VideoDbStatus> {
   return {
     configured,
     engine: "firestore-chunked-bytes",
-    maxVideoSizeMB: MAX_FIRESTORE_VIDEO_MB,
-    maxImageSizeMB: MAX_FIRESTORE_IMAGE_MB,
+    maxVideoSizeMB: DEFAULT_MAX_VIDEO_SIZE_MB,
+    maxImageSizeMB: DEFAULT_MAX_PHOTO_SIZE_MB,
     message: configured
       ? "Cloud Firestore aktif (penyimpanan binary chunked 512 KiB)."
       : "Konfigurasi Firebase Firestore belum tersedia.",
@@ -322,10 +339,10 @@ export function startResumableMediaUpload(params: {
         throw new Error("Silakan login dengan akun Firebase sebelum mengunggah media.");
       }
 
-      const hardCapMB = mediaType === "video" ? HARD_MAX_FIRESTORE_VIDEO_MB : HARD_MAX_FIRESTORE_IMAGE_MB;
-      const defaultMaxMB = mediaType === "video" ? MAX_FIRESTORE_VIDEO_MB : MAX_FIRESTORE_IMAGE_MB;
+      const configurableCapMB = mediaType === "video" ? ADMIN_MAX_CONFIGURABLE_VIDEO_MB : ADMIN_MAX_CONFIGURABLE_PHOTO_MB;
+      const defaultMaxMB = mediaType === "video" ? DEFAULT_MAX_VIDEO_SIZE_MB : DEFAULT_MAX_PHOTO_SIZE_MB;
       const maxMB = params.maxSizeMB
-        ? Math.min(hardCapMB, Math.max(1, params.maxSizeMB))
+        ? Math.min(configurableCapMB, Math.max(1, params.maxSizeMB))
         : defaultMaxMB;
       const validationError =
         mediaType === "video"
@@ -338,7 +355,7 @@ export function startResumableMediaUpload(params: {
       const totalChunks = Math.ceil(file.size / FIRESTORE_CHUNK_SIZE);
       if (totalChunks <= 0 || totalChunks > MAX_FIRESTORE_CHUNKS) {
         throw new Error(
-          `File melebihi batas maksimum chunk Firestore (${MAX_FIRESTORE_CHUNKS} chunk / ${maxMB} MB).`
+          `Upload gagal. File (${formatBytes(file.size)}) sesuai kebijakan Admin (${formatUploadLimitMB(maxMB)}), namun melebihi kapasitas penyimpanan binary chunked Cloud Firestore (${FIRESTORE_BINARY_CEILING_MB} MB / ${MAX_FIRESTORE_CHUNKS} chunk). Gunakan file ≤ ${FIRESTORE_BINARY_CEILING_MB} MB atau URL/Embed eksternal.`
         );
       }
 
@@ -637,13 +654,20 @@ export async function deleteVideoPermanently(params: {
 
   const partialErrors: string[] = [];
 
-  if (assetIdsToDelete.size > 0) {
+  // Binary chunks in `media_assets` are strictly owner-only for deletion across all roles.
+  // Admin moderation removes the video listing metadata while preserving the owner's Media Library asset.
+  const canDeleteOwnedAssets = ownerUid === uid;
+  if (assetIdsToDelete.size > 0 && canDeleteOwnedAssets) {
     onStage?.("Menghapus file binary video dari Cloud Firestore...");
     for (const assetId of assetIdsToDelete) {
       try {
-        await deleteMediaChunks(assetId);
-        await deleteDoc(doc(firestoreDb, COLLECTIONS.MEDIA_ASSETS, assetId)).catch(() => undefined);
-        evictFirestoreMediaCache(assetId);
+        const assetRef = doc(firestoreDb, COLLECTIONS.MEDIA_ASSETS, assetId);
+        const assetSnap = await getDoc(assetRef);
+        if (assetSnap.exists() && assetSnap.data().ownerId === uid) {
+          await deleteMediaChunks(assetId);
+          await deleteDoc(assetRef);
+          evictFirestoreMediaCache(assetId);
+        }
       } catch (err: any) {
         partialErrors.push(`${assetId}: ${err?.message || "Gagal menghapus chunk"}`);
       }
@@ -725,40 +749,69 @@ export async function findMediaAssetReferences(
 
 /**
  * Permanently deletes a MediaAsset and all of its binary chunks from Cloud Firestore.
+ * Strictly owner-only across all roles: verified against Firebase Auth UID and live Firestore doc.
  */
 export async function deleteMediaAssetPermanently(params: {
   asset: MediaAsset;
   currentUser: User;
-  isStaff: boolean;
+  isStaff?: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
-  const { asset, currentUser, isStaff } = params;
-  const uid = auth.currentUser?.uid || currentUser.id;
+  const { asset } = params;
+  const uid = auth.currentUser?.uid;
   if (!uid) {
-    return { ok: false, error: "Sesi login tidak valid." };
+    return { ok: false, error: "Sesi login Firebase tidak valid. Silakan login kembali." };
   }
-  if (asset.ownerId !== uid && !isStaff) {
+  if (!asset.ownerId || asset.ownerId !== uid) {
     return { ok: false, error: "Anda hanya dapat menghapus media milik Anda sendiri." };
   }
 
   try {
+    // Re-validate ownership against live Firestore document before deleting anything
+    const parentRef = doc(firestoreDb, COLLECTIONS.MEDIA_ASSETS, asset.id);
+    const parentSnap = await getDoc(parentRef);
+    if (parentSnap.exists()) {
+      const liveOwnerId = parentSnap.data()?.ownerId;
+      if (liveOwnerId !== uid) {
+        return {
+          ok: false,
+          error: "Akses ditolak: UID pemilik file pada database tidak sesuai dengan akun Anda.",
+        };
+      }
+    }
+
     if (
       isFirestoreMediaUrl(asset.downloadURL) ||
       String(asset.storagePath || "").startsWith("firestore://")
     ) {
       await deleteMediaChunks(asset.id);
     }
+
     if (asset.thumbnailStoragePath) {
       const thumbId = extractAssetIdFromStoragePath(asset.thumbnailStoragePath);
       if (thumbId && thumbId !== asset.id) {
-        await deleteMediaChunks(thumbId);
-        await deleteDoc(doc(firestoreDb, COLLECTIONS.MEDIA_ASSETS, thumbId)).catch(() => undefined);
-        evictFirestoreMediaCache(thumbId);
+        const thumbRef = doc(firestoreDb, COLLECTIONS.MEDIA_ASSETS, thumbId);
+        const thumbSnap = await getDoc(thumbRef);
+        if (thumbSnap.exists() && thumbSnap.data()?.ownerId === uid) {
+          await deleteMediaChunks(thumbId);
+          await deleteDoc(thumbRef);
+          evictFirestoreMediaCache(thumbId);
+        }
       }
     }
-    await deleteDoc(doc(firestoreDb, COLLECTIONS.MEDIA_ASSETS, asset.id));
+
+    if (parentSnap.exists()) {
+      await deleteDoc(parentRef);
+    }
     evictFirestoreMediaCache(asset.id);
     return { ok: true };
   } catch (err: any) {
+    if (err?.code === "permission-denied") {
+      handleFirestoreError(err, OperationType.DELETE, `${COLLECTIONS.MEDIA_ASSETS}/${asset.id}`);
+      return {
+        ok: false,
+        error: "Akses ditolak oleh database: hanya pemilik file yang dapat menghapus media ini.",
+      };
+    }
     handleFirestoreError(err, OperationType.DELETE, `${COLLECTIONS.MEDIA_ASSETS}/${asset.id}`);
     return { ok: false, error: err?.message || "Gagal menghapus media dari Cloud Firestore." };
   }

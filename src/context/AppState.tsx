@@ -2,8 +2,8 @@ import React, { createContext, useContext, useState, useEffect } from "react";
 import { 
   User, Blog, Photo, Video, Tag, Notification, Comment, SystemSettings, ToastAlert, Role, ContentStatus, SourceType 
 } from "../types.js";
-import { db, initDB, refreshDB } from "../lib/db.js";
-import { isFirebaseConfigured, testConnection, auth } from "../lib/firebase.js";
+import { db, initDB, refreshDB, applyRealtimeCollectionUpdate } from "../lib/db.js";
+import { isFirebaseConfigured, testConnection, auth, isFirestoreQuotaExceeded } from "../lib/firebase.js";
 import {
   subscribeToAuthState,
   syncFirebaseUserProfile,
@@ -21,6 +21,13 @@ import {
 } from "../lib/firestoreService.js";
 import { updateBrowserFavicon, validateFaviconFile, DEFAULT_FAVICON_URL } from "../lib/favicon.js";
 import { validateLogoFile, validateLogoUrl, prepareLogoUploadDataUrl, MAX_INLINE_LOGO_DATA_URI_CHARS } from "../lib/logo.js";
+import {
+  DEFAULT_MAX_PHOTO_SIZE_MB,
+  DEFAULT_MAX_VIDEO_SIZE_MB,
+  ADMIN_MAX_CONFIGURABLE_PHOTO_MB,
+  ADMIN_MAX_CONFIGURABLE_VIDEO_MB,
+  formatUploadLimitMB,
+} from "../lib/firestoreMedia.js";
 
 // Initialize local database handled inside AppStateProvider
 // initDB(); 
@@ -121,9 +128,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     seoDescription: "NightVerse - The premier creative portfolio platform for dark mode enthusiasts, cyberpunk artists, and innovative modern developers.",
     seoKeywords: "cyberpunk, designer portfolio, neon artistry, soundscapes, dark design",
     ogImage: "https://images.unsplash.com/photo-1550684848-fac1c5b4e853?auto=format&fit=crop&q=80&w=1200",
-    maxImageSizeMB: 10,
-    maxVideoSizeMB: 100,
-    allowedFormats: ["jpg", "jpeg", "png", "gif", "mp4", "mov"],
+    maxImageSizeMB: DEFAULT_MAX_PHOTO_SIZE_MB,
+    maxVideoSizeMB: DEFAULT_MAX_VIDEO_SIZE_MB,
+    allowedFormats: ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mov", "m4v"],
     smtpHost: "smtp.nightverse.com",
     smtpPort: 587,
     enableEmailVerification: true,
@@ -140,21 +147,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Firebase Auth & Firestore Database Initialization Logic
   useEffect(() => {
     let active = true;
-    let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
     let unsubscribeRealtime: (() => void) | null = null;
     let unsubscribeUserDoc: (() => void) | null = null;
+    let lastFocusRefreshAt = Date.now();
+    const FOCUS_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
 
     const attachRealtime = (uid: string | null, role: Role | null) => {
       if (unsubscribeRealtime) {
         unsubscribeRealtime();
         unsubscribeRealtime = null;
       }
+      if (isFirestoreQuotaExceeded()) return;
       unsubscribeRealtime = subscribeToFirestoreRealtime(
-        () => {
-          if (realtimeDebounce) clearTimeout(realtimeDebounce);
-          realtimeDebounce = setTimeout(() => {
-            refreshDB({ uid, role }).catch(() => undefined);
-          }, 400);
+        (key, data) => {
+          if (!active || data === undefined) return;
+          applyRealtimeCollectionUpdate(key, data, { uid, role });
         },
         { uid, role }
       );
@@ -316,6 +323,10 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     const handleWindowFocus = () => {
+      if (isFirestoreQuotaExceeded()) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < FOCUS_REFRESH_COOLDOWN_MS) return;
+      lastFocusRefreshAt = now;
       refreshDB().catch(() => undefined);
     };
 
@@ -325,7 +336,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     return () => {
       active = false;
-      if (realtimeDebounce) clearTimeout(realtimeDebounce);
       if (unsubscribeRealtime) unsubscribeRealtime();
       detachUserDoc();
       unsubscribeAuth();
@@ -727,21 +737,41 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!isSuperAdmin) {
       delete sanitizedSettings.mediaApproval;
     }
+    const uploadLimitsChanged =
+      (sanitizedSettings.maxImageSizeMB !== undefined &&
+        Math.round(Number(sanitizedSettings.maxImageSizeMB)) !== currentSettingsSnapshot.maxImageSizeMB) ||
+      (sanitizedSettings.maxVideoSizeMB !== undefined &&
+        Math.round(Number(sanitizedSettings.maxVideoSizeMB)) !== currentSettingsSnapshot.maxVideoSizeMB);
+    const prevPhotoLimit = currentSettingsSnapshot.maxImageSizeMB;
+    const prevVideoLimit = currentSettingsSnapshot.maxVideoSizeMB;
+
     if (sanitizedSettings.maxImageSizeMB !== undefined) {
       const n = Number(sanitizedSettings.maxImageSizeMB);
-      if (!Number.isFinite(n) || n < 1 || n > 15) {
-        triggerToast("Batas Gambar Tidak Valid", "Max Image Limit harus di antara 1 MB sampai 15 MB.", "error");
+      if (!Number.isFinite(n) || n < 1 || n > ADMIN_MAX_CONFIGURABLE_PHOTO_MB) {
+        triggerToast(
+          "Batas Gambar Tidak Valid",
+          `Batas upload foto harus antara 1 MB sampai ${formatUploadLimitMB(ADMIN_MAX_CONFIGURABLE_PHOTO_MB)}.`,
+          "error"
+        );
         return false;
       }
       sanitizedSettings.maxImageSizeMB = Math.round(n);
     }
     if (sanitizedSettings.maxVideoSizeMB !== undefined) {
       const n = Number(sanitizedSettings.maxVideoSizeMB);
-      if (!Number.isFinite(n) || n < 1 || n > 30) {
-        triggerToast("Batas Video Tidak Valid", "Max Video Limit harus di antara 1 MB sampai 30 MB.", "error");
+      if (!Number.isFinite(n) || n < 1 || n > ADMIN_MAX_CONFIGURABLE_VIDEO_MB) {
+        triggerToast(
+          "Batas Video Tidak Valid",
+          `Batas upload video harus antara 1 MB sampai ${formatUploadLimitMB(ADMIN_MAX_CONFIGURABLE_VIDEO_MB)}.`,
+          "error"
+        );
         return false;
       }
       sanitizedSettings.maxVideoSizeMB = Math.round(n);
+    }
+    if (uploadLimitsChanged) {
+      sanitizedSettings.uploadConfigUpdatedAt = new Date().toISOString();
+      sanitizedSettings.uploadConfigUpdatedBy = user.username || user.email || user.id;
     }
     if (Array.isArray(sanitizedSettings.allowedFormats)) {
       const cleaned = Array.from(
@@ -801,7 +831,22 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return false;
     }
 
-    triggerToast("Settings Applied Permanently", "Config registry updated in Firebase Firestore.", "success");
+    if (uploadLimitsChanged) {
+      const actor = user.username || user.email || user.id;
+      db.logs.add(
+        "UPDATE_UPLOAD_LIMITS",
+        `Admin @${actor} memperbarui batas upload — Foto: ${formatUploadLimitMB(prevPhotoLimit)} → ${formatUploadLimitMB(updated.maxImageSizeMB)}, Video: ${formatUploadLimitMB(prevVideoLimit)} → ${formatUploadLimitMB(updated.maxVideoSizeMB)}.`,
+        actor
+      );
+      db.syncNow([STORAGE_KEYS.LOGS]).catch(() => undefined);
+      triggerToast(
+        "Batas Upload Diperbarui",
+        `Foto maks. ${formatUploadLimitMB(updated.maxImageSizeMB)} • Video maks. ${formatUploadLimitMB(updated.maxVideoSizeMB)} tersinkron ke Firestore.`,
+        "success"
+      );
+    } else {
+      triggerToast("Settings Applied Permanently", "Config registry updated in Firebase Firestore.", "success");
+    }
     return true;
   };
 
@@ -812,7 +857,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return { success: false, error: msg };
     }
 
-    const validation = validateLogoFile(file);
+    const validation = validateLogoFile(file, systemSettings?.maxImageSizeMB);
     if (!validation.isValid || !validation.extension) {
       const msg = validation.error || "File logo tidak valid.";
       triggerToast("Format Logo Tidak Valid", msg, "error");
@@ -909,7 +954,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return { success: false, error: "Hanya Super Admin yang dapat mengganti favicon website." };
     }
 
-    const validation = validateFaviconFile(file);
+    const validation = validateFaviconFile(file, systemSettings?.maxImageSizeMB);
     if (!validation.isValid) {
       triggerToast("Format File Tidak Valid", validation.error || "File tidak memenuhi syarat.", "error");
       return { success: false, error: validation.error };

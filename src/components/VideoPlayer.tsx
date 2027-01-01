@@ -611,7 +611,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ref={videoRef}
           src={resolvedVideoUrl || undefined}
           poster={resolvedPosterUrl || undefined}
-          crossOrigin="anonymous"
+          crossOrigin={
+            resolvedVideoUrl &&
+            (resolvedVideoUrl.startsWith("blob:") ||
+              resolvedVideoUrl.startsWith("data:") ||
+              resolvedVideoUrl.startsWith("/") ||
+              (typeof window !== "undefined" && resolvedVideoUrl.startsWith(window.location.origin)))
+              ? "anonymous"
+              : undefined
+          }
           playsInline
           autoPlay={autoPlay}
           preload="metadata"

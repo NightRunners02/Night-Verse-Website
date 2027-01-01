@@ -63,6 +63,7 @@ import { useAppState } from "../context/AppState.js";
 import { db } from "../lib/db.js";
 import { STORAGE_KEYS } from "../lib/firestoreService.js";
 import { compressImageFile } from "../lib/imageUtils.js";
+import { getEffectiveUploadLimits, validateImageFile } from "../lib/storageService.js";
 import { getBadgeIconComponent } from "../lib/badgeIcons.js";
 import { motion, AnimatePresence } from "motion/react";
 import { RoleBadge, BadgeType } from "./RoleBadge.js";
@@ -565,7 +566,8 @@ interface EditProfilePanelProps {
 }
 
 const EditProfilePanel: React.FC<EditProfilePanelProps> = ({ onBack, onPreviewDraft }) => {
-  const { user, updateLocalProfile, triggerToast, createNotification, triggerDBSync } = useAppState();
+  const { user, updateLocalProfile, triggerToast, createNotification, triggerDBSync, systemSettings } = useAppState();
+  const uploadLimits = getEffectiveUploadLimits(systemSettings);
 
   // Active section tabs
   const [activeSection, setActiveSection] = useState<
@@ -667,9 +669,24 @@ const EditProfilePanel: React.FC<EditProfilePanelProps> = ({ onBack, onPreviewDr
 
   const handleAvatarFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    const validationError = validateImageFile(
+      file,
+      uploadLimits.maxImageMB,
+      uploadLimits.allowedImageExts
+    );
+    if (validationError) {
+      triggerToast("Upload Avatar Gagal", validationError, "error");
+      return;
+    }
     try {
-      const compressed = await compressImageFile(file, { maxWidth: 512, maxHeight: 512, quality: 0.82 });
+      const compressed = await compressImageFile(file, {
+        maxWidth: 512,
+        maxHeight: 512,
+        quality: 0.82,
+        maxGifBytes: uploadLimits.maxImageMB * 1024 * 1024,
+      });
       setAvatarUrl(compressed);
     } catch (err: any) {
       triggerToast("Upload Avatar Gagal", err?.message || "Format gambar avatar tidak valid.", "error");
@@ -678,9 +695,24 @@ const EditProfilePanel: React.FC<EditProfilePanelProps> = ({ onBack, onPreviewDr
 
   const handleBannerFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    const validationError = validateImageFile(
+      file,
+      uploadLimits.maxImageMB,
+      uploadLimits.allowedImageExts
+    );
+    if (validationError) {
+      triggerToast("Upload Banner Gagal", validationError, "error");
+      return;
+    }
     try {
-      const compressed = await compressImageFile(file, { maxWidth: 1400, maxHeight: 600, quality: 0.8 });
+      const compressed = await compressImageFile(file, {
+        maxWidth: 1400,
+        maxHeight: 600,
+        quality: 0.8,
+        maxGifBytes: uploadLimits.maxImageMB * 1024 * 1024,
+      });
       setBannerUrl(compressed);
     } catch (err: any) {
       triggerToast("Upload Banner Gagal", err?.message || "Format gambar banner tidak valid.", "error");

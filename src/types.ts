@@ -103,8 +103,14 @@ export interface Comment {
   userId: string;
   username: string;
   avatarUrl: string;
+  userPhoto?: string;
+  userRole?: string;
   content: string;
+  commentText?: string;
   createdAt: string;
+  updatedAt?: string;
+  isEdited?: boolean;
+  status?: "ACTIVE" | "HIDDEN" | "DELETED";
   contentType: "blog" | "photo" | "video";
   contentId: string;
 }
@@ -349,6 +355,8 @@ export interface SystemSettings {
   ogImage: string;
   maxImageSizeMB: number;
   maxVideoSizeMB: number;
+  uploadConfigUpdatedAt?: string;
+  uploadConfigUpdatedBy?: string;
   allowedFormats: string[];
   smtpHost: string;
   smtpPort: number;

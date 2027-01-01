@@ -1,24 +1,31 @@
 // Favicon Management and Browser Synchronization Helper for NightVerse
 
+import { buildPhotoLimitExceededMessage } from "./firestoreMedia.js";
+
 export const DEFAULT_FAVICON_URL = "/favicon.svg";
-export const MAX_FAVICON_SIZE_BYTES = 2 * 1024 * 1024; // 2MB
+export const MAX_FAVICON_SIZE_BYTES = 2 * 1024 * 1024; // 2MB default browser icon ceiling
 export const ALLOWED_FAVICON_EXTENSIONS = ["ico", "png", "svg"] as const;
 export type FaviconExtension = typeof ALLOWED_FAVICON_EXTENSIONS[number];
 
 /**
  * Validates favicon file format (.ico, .png, .svg) and size (<= 2MB)
  */
-export function validateFaviconFile(file: File): { isValid: boolean; error?: string; extension?: FaviconExtension } {
+export function validateFaviconFile(
+  file: File,
+  adminMaxPhotoMB?: number
+): { isValid: boolean; error?: string; extension?: FaviconExtension } {
   if (!file) {
     return { isValid: false, error: "Silakan pilih file favicon terlebih dahulu." };
   }
 
-  // Check file size (max 2MB)
-  if (file.size > MAX_FAVICON_SIZE_BYTES) {
-    const sizeInMB = (file.size / (1024 * 1024)).toFixed(2);
+  const effectiveMaxMB =
+    Number.isFinite(adminMaxPhotoMB) && (adminMaxPhotoMB as number) > 0
+      ? (adminMaxPhotoMB as number)
+      : 2;
+  if (file.size > effectiveMaxMB * 1024 * 1024) {
     return {
       isValid: false,
-      error: `Ukuran file (${sizeInMB} MB) melebihi batas maksimum 2MB.`
+      error: buildPhotoLimitExceededMessage(effectiveMaxMB),
     };
   }
 

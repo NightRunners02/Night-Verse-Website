@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  updateDoc,
   deleteDoc,
   writeBatch,
   query,
@@ -17,6 +18,8 @@ import {
   firestoreDb,
   auth,
   isFirebaseConfigured,
+  isFirestoreQuotaExceeded,
+  isQuotaExceededError,
   handleFirestoreError,
   OperationType,
 } from "./firebase.js";
@@ -156,8 +159,16 @@ const MAPPERS: Record<string, Mapper> = {
       seoDescription: s.seoDescription ?? "",
       seoKeywords: s.seoKeywords ?? "",
       ogImage: s.ogImage ?? "",
-      maxImageSizeMB: Math.min(15, Math.max(1, Number(s.maxImageSizeMB ?? 5) || 5)),
-      maxVideoSizeMB: Math.min(30, Math.max(1, Number(s.maxVideoSizeMB ?? 25) || 25)),
+      maxImageSizeMB: Math.min(2048, Math.max(1, Math.round(Number(s.maxImageSizeMB ?? 5) || 5))),
+      maxVideoSizeMB: Math.min(10240, Math.max(1, Math.round(Number(s.maxVideoSizeMB ?? 25) || 25))),
+      uploadConfigUpdatedAt:
+        typeof s.uploadConfigUpdatedAt === "string" && s.uploadConfigUpdatedAt.trim()
+          ? s.uploadConfigUpdatedAt.trim()
+          : null,
+      uploadConfigUpdatedBy:
+        typeof s.uploadConfigUpdatedBy === "string" && s.uploadConfigUpdatedBy.trim()
+          ? s.uploadConfigUpdatedBy.trim().slice(0, 120)
+          : null,
       allowedFormats: Array.isArray(s.allowedFormats) && s.allowedFormats.length > 0
         ? s.allowedFormats
             .map((f: any) => String(f || "").trim().toLowerCase().replace(/^\./, ""))
@@ -199,8 +210,16 @@ const MAPPERS: Record<string, Mapper> = {
       seoDescription: d.seoDescription ?? "",
       seoKeywords: d.seoKeywords ?? "",
       ogImage: d.ogImage ?? "",
-      maxImageSizeMB: Math.min(15, Math.max(1, Number(d.maxImageSizeMB ?? 5) || 5)),
-      maxVideoSizeMB: Math.min(30, Math.max(1, Number(d.maxVideoSizeMB ?? 25) || 25)),
+      maxImageSizeMB: Math.min(2048, Math.max(1, Math.round(Number(d.maxImageSizeMB ?? 5) || 5))),
+      maxVideoSizeMB: Math.min(10240, Math.max(1, Math.round(Number(d.maxVideoSizeMB ?? 25) || 25))),
+      uploadConfigUpdatedAt:
+        typeof d.uploadConfigUpdatedAt === "string" && d.uploadConfigUpdatedAt.trim()
+          ? d.uploadConfigUpdatedAt.trim()
+          : undefined,
+      uploadConfigUpdatedBy:
+        typeof d.uploadConfigUpdatedBy === "string" && d.uploadConfigUpdatedBy.trim()
+          ? d.uploadConfigUpdatedBy.trim()
+          : undefined,
       allowedFormats: Array.isArray(d.allowedFormats) && d.allowedFormats.length > 0
         ? d.allowedFormats
         : ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mov", "m4v"],
@@ -287,7 +306,8 @@ const MAPPERS: Record<string, Mapper> = {
       title: d.title || "",
       description: d.description || "",
       content: d.content || "",
-      thumbnailUrl: d.thumbnailUrl || d.thumbnail || "",
+      thumbnailUrl: d.thumbnailUrl || d.thumbnailURL || d.thumbnail || d.coverUrl || d.imageUrl || "",
+      mediaUrls: Array.isArray(d.mediaUrls) ? d.mediaUrls : undefined,
       tags: Array.isArray(d.tags) ? d.tags : [],
       status: d.approvalStatus || d.status || "APPROVED",
       visibility: d.visibility === "private" ? "private" : "public",
@@ -376,8 +396,10 @@ const MAPPERS: Record<string, Mapper> = {
       title: d.title || "",
       description: d.description || "",
       sourceType: d.sourceType || "URL",
-      url: d.url || "",
-      thumbnailUrl: d.thumbnailUrl || d.thumbnail || d.url || "",
+      url: d.url || d.downloadURL || d.imageUrl || (Array.isArray(d.mediaUrls) ? d.mediaUrls[0] : "") || "",
+      downloadURL: d.downloadURL || d.url || undefined,
+      thumbnailUrl: d.thumbnailUrl || d.thumbnailURL || d.thumbnail || d.url || d.downloadURL || "",
+      mediaUrls: Array.isArray(d.mediaUrls) ? d.mediaUrls : undefined,
       tags: Array.isArray(d.tags) ? d.tags : [],
       status: d.approvalStatus || d.status || "APPROVED",
       visibility: d.visibility === "private" ? "private" : "public",
@@ -535,7 +557,7 @@ const MAPPERS: Record<string, Mapper> = {
       availableQualities: Array.isArray(d.availableQualities)
         ? d.availableQualities
         : undefined,
-      thumbnailUrl: d.thumbnailUrl || d.thumbnail || "",
+      thumbnailUrl: d.thumbnailUrl || d.thumbnailURL || d.thumbnail || "",
       duration: Number(d.duration || 0),
       resolution: d.resolution || "1080p",
       aspectRatio: d.aspectRatio || "16:9",
@@ -623,28 +645,48 @@ const MAPPERS: Record<string, Mapper> = {
   [STORAGE_KEYS.COMMENTS]: {
     collection: COLLECTIONS.COMMENTS,
     getKey: (c) => safeDocId(c.id),
-    toDoc: (c) => ({
-      id: safeDocId(c.id),
-      contentId: String(c.contentId || ""),
-      contentType: c.contentType || "photo",
-      userId: String(c.userId || ""),
-      userName: String(c.username || c.userName || "Creator"),
-      userPhoto: String(c.avatarUrl || c.userPhoto || ""),
-      message: String(c.content || c.message || ""),
-      status: c.status || "ACTIVE",
-      createdAt: toIso(c.createdAt),
-      updatedAt: toIso(c.updatedAt || c.createdAt),
-    }),
-    fromDoc: (id, d) => ({
-      id: d.id || id,
-      userId: d.userId || "",
-      username: d.userName || d.username || "Creator",
-      avatarUrl: d.userPhoto || d.avatarUrl || "",
-      content: d.message || d.content || "",
-      contentType: d.contentType || "photo",
-      contentId: d.contentId || "",
-      createdAt: toIso(d.createdAt),
-    }),
+    toDoc: (c) => {
+      const text = String(c.commentText ?? c.content ?? c.message ?? "").trim().slice(0, 2000);
+      const uname = String(c.username || c.userName || "Creator").slice(0, 120);
+      const photo = String(c.userPhoto || c.avatarUrl || "").slice(0, 190000);
+      return {
+        id: safeDocId(c.id),
+        contentId: String(c.contentId || "").slice(0, 128),
+        contentType: (["blog", "photo", "video"].includes(c.contentType) ? c.contentType : "photo") as "blog" | "photo" | "video",
+        userId: String(c.userId || "").slice(0, 128),
+        username: uname,
+        userName: uname,
+        userPhoto: photo,
+        userRole: String(c.userRole || "USER").slice(0, 40),
+        commentText: text,
+        message: text,
+        isEdited: Boolean(c.isEdited),
+        status: (["ACTIVE", "HIDDEN", "DELETED"].includes(c.status) ? c.status : "ACTIVE") as "ACTIVE" | "HIDDEN" | "DELETED",
+        createdAt: toIso(c.createdAt),
+        updatedAt: toIso(c.updatedAt || c.createdAt),
+      };
+    },
+    fromDoc: (id, d) => {
+      const text = String(d.commentText ?? d.message ?? d.content ?? "");
+      const uname = String(d.username || d.userName || "Creator");
+      const photo = String(d.userPhoto || d.avatarUrl || "");
+      return {
+        id: d.id || id,
+        userId: String(d.userId || ""),
+        username: uname,
+        avatarUrl: photo,
+        userPhoto: photo,
+        userRole: String(d.userRole || "USER"),
+        content: text,
+        commentText: text,
+        contentType: (["blog", "photo", "video"].includes(d.contentType) ? d.contentType : "photo") as "blog" | "photo" | "video",
+        contentId: String(d.contentId || ""),
+        status: (["ACTIVE", "HIDDEN", "DELETED"].includes(d.status) ? d.status : "ACTIVE") as "ACTIVE" | "HIDDEN" | "DELETED",
+        isEdited: Boolean(d.isEdited),
+        createdAt: toIso(d.createdAt),
+        updatedAt: toIso(d.updatedAt || d.createdAt),
+      };
+    },
   },
 
   [STORAGE_KEYS.FOLLOWS]: {
@@ -1318,7 +1360,7 @@ export async function hydrateAllFromFirestore(options?: {
     dataByKey: {},
   };
 
-  if (!isFirebaseConfigured()) return report;
+  if (!isFirebaseConfigured() || isFirestoreQuotaExceeded()) return report;
 
   const uid = options?.uid ?? auth.currentUser?.uid ?? undefined;
   const role = options?.role ?? currentRoleHint;
@@ -2031,33 +2073,59 @@ export async function flushFirestoreSync(
 }
 
 /**
- * Bounded Firestore realtime listeners (onSnapshot) with guaranteed cleanup
- * to prevent duplicate listeners and memory leaks.
+ * Bounded Firestore realtime listeners (onSnapshot) with direct in-memory cache updates
+ * and guaranteed cleanup to prevent read amplification, duplicate listeners, and memory leaks.
  */
 export function subscribeToFirestoreRealtime(
-  onChange: (collectionKey: string) => void,
+  onChange: (collectionKey: string, mappedData?: any) => void,
   options?: { uid?: string | null; role?: Role | null }
 ): Unsubscribe {
-  if (!isFirebaseConfigured()) {
+  if (!isFirebaseConfigured() || isFirestoreQuotaExceeded()) {
     return () => undefined;
   }
 
   const unsubscribers: Unsubscribe[] = [];
+  let tornDown = false;
   const uid = options?.uid ?? auth.currentUser?.uid ?? undefined;
   const role = options?.role ?? currentRoleHint;
   const isStaff = isStaffRole(role);
+
+  const teardownAll = () => {
+    if (tornDown) return;
+    tornDown = true;
+    for (const unsub of unsubscribers) {
+      try {
+        unsub();
+      } catch {
+        // Ignore already-detached listener
+      }
+    }
+    unsubscribers.length = 0;
+  };
 
   const attach = (unsub: Unsubscribe) => {
     unsubscribers.push(unsub);
   };
 
-  // Global site settings (logo, favicon, hero, approval toggles)
+  const handleListenerError = (err: unknown, op: OperationType, path: string) => {
+    handleFirestoreError(err, op, path);
+    if (isQuotaExceededError(err)) {
+      teardownAll();
+    }
+  };
+
+  // Global site settings (logo, favicon, hero, upload limits, approval toggles)
   attach(
     onSnapshot(
       doc(firestoreDb, COLLECTIONS.SITE_SETTINGS, SITE_SETTINGS_DOC_ID),
-      () => onChange(STORAGE_KEYS.SYSTEM_SETTINGS),
+      (snap) => {
+        if (!snap.exists()) return;
+        const mapped = MAPPERS[STORAGE_KEYS.SYSTEM_SETTINGS].fromDoc(snap.id, snap.data());
+        updateSnapshot(STORAGE_KEYS.SYSTEM_SETTINGS, mapped);
+        onChange(STORAGE_KEYS.SYSTEM_SETTINGS, mapped);
+      },
       (err) =>
-        handleFirestoreError(
+        handleListenerError(
           err,
           OperationType.GET,
           `${COLLECTIONS.SITE_SETTINGS}/${SITE_SETTINGS_DOC_ID}`
@@ -2065,7 +2133,7 @@ export function subscribeToFirestoreRealtime(
     )
   );
 
-  // Public explore feed listeners (posts, works, videos)
+  // Public explore feed listeners (posts, works, videos) — push directly into cache (zero extra getDocs!)
   const contentEntries: { key: string; col: string }[] = [
     { key: STORAGE_KEYS.BLOGS, col: COLLECTIONS.POSTS },
     { key: STORAGE_KEYS.PHOTOS, col: COLLECTIONS.WORKS },
@@ -2074,33 +2142,53 @@ export function subscribeToFirestoreRealtime(
 
   for (const entry of contentEntries) {
     const qRef = isStaff
-      ? query(collection(firestoreDb, entry.col), limit(150))
+      ? query(collection(firestoreDb, entry.col), limit(100))
       : query(
           collection(firestoreDb, entry.col),
           where("visibility", "==", "public"),
           where("approvalStatus", "==", "APPROVED"),
-          limit(100)
+          limit(60)
         );
     attach(
       onSnapshot(
         qRef,
-        () => onChange(entry.key),
-        (err) => handleFirestoreError(err, OperationType.LIST, entry.col)
+        (snap) => {
+          const items = snap.docs.map((d) => MAPPERS[entry.key].fromDoc(d.id, d.data()));
+          updateSnapshot(entry.key, items);
+          onChange(entry.key, items);
+        },
+        (err) => handleListenerError(err, OperationType.LIST, entry.col)
       )
     );
   }
 
-  // Comments realtime listener (bounded)
+  // Comments realtime listener (bounded, direct push)
   attach(
     onSnapshot(
-      query(collection(firestoreDb, COLLECTIONS.COMMENTS), limit(150)),
-      () => onChange(STORAGE_KEYS.COMMENTS),
-      (err) => handleFirestoreError(err, OperationType.LIST, COLLECTIONS.COMMENTS)
+      query(collection(firestoreDb, COLLECTIONS.COMMENTS), limit(60)),
+      (snap) => {
+        const items = snap.docs.map((d) => MAPPERS[STORAGE_KEYS.COMMENTS].fromDoc(d.id, d.data()));
+        updateSnapshot(STORAGE_KEYS.COMMENTS, items);
+        onChange(STORAGE_KEYS.COMMENTS, items);
+      },
+      (err) => handleListenerError(err, OperationType.LIST, COLLECTIONS.COMMENTS)
     )
   );
 
   // Recipient-scoped notifications listener
   if (uid) {
+    const ownNotifItems = new Map<string, any>();
+    const adminNotifItems = new Map<string, any>();
+    const emitMergedNotifications = () => {
+      const merged = mergeById(
+        Array.from(ownNotifItems.values()),
+        Array.from(adminNotifItems.values()),
+        (n) => n.id
+      ).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      updateSnapshot(STORAGE_KEYS.NOTIFICATIONS, merged);
+      onChange(STORAGE_KEYS.NOTIFICATIONS, merged);
+    };
+
     attach(
       onSnapshot(
         query(
@@ -2108,8 +2196,15 @@ export function subscribeToFirestoreRealtime(
           where("recipientId", "==", uid),
           limit(50)
         ),
-        () => onChange(STORAGE_KEYS.NOTIFICATIONS),
-        (err) => handleFirestoreError(err, OperationType.LIST, COLLECTIONS.NOTIFICATIONS)
+        (snap) => {
+          ownNotifItems.clear();
+          snap.docs.forEach((d) => {
+            const mapped = MAPPERS[STORAGE_KEYS.NOTIFICATIONS].fromDoc(d.id, d.data());
+            ownNotifItems.set(d.id, mapped);
+          });
+          emitMergedNotifications();
+        },
+        (err) => handleListenerError(err, OperationType.LIST, COLLECTIONS.NOTIFICATIONS)
       )
     );
     if (isStaff) {
@@ -2118,38 +2213,354 @@ export function subscribeToFirestoreRealtime(
           query(
             collection(firestoreDb, COLLECTIONS.NOTIFICATIONS),
             where("recipientId", "==", "admin"),
-            limit(50)
+            limit(40)
           ),
-          () => onChange(STORAGE_KEYS.NOTIFICATIONS),
-          () => undefined
+          (snap) => {
+            adminNotifItems.clear();
+            snap.docs.forEach((d) => {
+              const mapped = MAPPERS[STORAGE_KEYS.NOTIFICATIONS].fromDoc(d.id, d.data());
+              adminNotifItems.set(d.id, mapped);
+            });
+            emitMergedNotifications();
+          },
+          (err) => {
+            if (isQuotaExceededError(err)) {
+              handleListenerError(err, OperationType.LIST, COLLECTIONS.NOTIFICATIONS);
+            }
+          }
         )
       );
     }
 
-    // Media Library realtime listener (owner-scoped or staff)
+    // Media Library realtime listener (owner-scoped or staff, direct push)
     const mediaQuery = isStaff
-      ? query(collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS), limit(200))
+      ? query(collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS), limit(100))
       : query(
           collection(firestoreDb, COLLECTIONS.MEDIA_ASSETS),
           where("ownerId", "==", uid),
-          limit(200)
+          limit(100)
         );
     attach(
       onSnapshot(
         mediaQuery,
-        () => onChange(STORAGE_KEYS.MEDIA_ASSETS),
-        (err) => handleFirestoreError(err, OperationType.LIST, COLLECTIONS.MEDIA_ASSETS)
+        (snap) => {
+          const items = snap.docs.map((d) =>
+            MAPPERS[STORAGE_KEYS.MEDIA_ASSETS].fromDoc(d.id, d.data())
+          );
+          updateSnapshot(STORAGE_KEYS.MEDIA_ASSETS, items);
+          onChange(STORAGE_KEYS.MEDIA_ASSETS, items);
+        },
+        (err) => handleListenerError(err, OperationType.LIST, COLLECTIONS.MEDIA_ASSETS)
       )
     );
   }
 
-  return () => {
-    for (const unsub of unsubscribers) {
+  return teardownAll;
+}
+
+export const MAX_COMMENT_LENGTH = 2000;
+
+function sanitizePhotoUrl(raw?: string | null): string {
+  if (!raw || typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("data:image/") ||
+    trimmed.startsWith("firestore-media://")
+  ) {
+    return trimmed.slice(0, 190000);
+  }
+  return "";
+}
+
+function generateCommentId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `cmt_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+  }
+  return `cmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Subscribes in real-time to comments for a single content item via Firestore `onSnapshot`.
+ */
+export function subscribeContentComments(
+  contentId: string,
+  onData: (comments: any[]) => void,
+  onError?: (err: any) => void
+): Unsubscribe {
+  if (!isFirebaseConfigured || !contentId) {
+    onData([]);
+    return () => undefined;
+  }
+  const q = query(
+    collection(firestoreDb, COLLECTIONS.COMMENTS),
+    where("contentId", "==", String(contentId).slice(0, 128)),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => MAPPERS[STORAGE_KEYS.COMMENTS].fromDoc(d.id, d.data()))
+        .filter((c) => c.status !== "DELETED" && c.status !== "HIDDEN")
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        );
+      onData(items);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, COLLECTIONS.COMMENTS);
+      onError?.(err);
+    }
+  );
+}
+
+/**
+ * Creates a comment document strictly owned by `auth.currentUser.uid`.
+ */
+export async function createFirestoreComment(params: {
+  contentId: string;
+  contentType: "blog" | "photo" | "video";
+  username: string;
+  userPhoto?: string | null;
+  userRole?: string | null;
+  text: string;
+}): Promise<{ ok: boolean; comment?: any; error?: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    return { ok: false, error: "Silakan login terlebih dahulu untuk menambahkan komentar." };
+  }
+  const cleanContentId = safeDocId(params.contentId || "");
+  if (!cleanContentId) {
+    return { ok: false, error: "ID konten tidak valid." };
+  }
+  const trimmed = String(params.text || "").trim();
+  if (!trimmed) {
+    return { ok: false, error: "Komentar tidak boleh kosong." };
+  }
+  if (trimmed.length > MAX_COMMENT_LENGTH) {
+    return { ok: false, error: `Komentar maksimal ${MAX_COMMENT_LENGTH} karakter.` };
+  }
+
+  const now = new Date().toISOString();
+  const commentId = generateCommentId();
+  const uname = String(params.username || currentUser.displayName || "Creator").trim().slice(0, 120);
+  const photo = sanitizePhotoUrl(params.userPhoto || currentUser.photoURL);
+  const roleLabel = String(params.userRole || "USER").trim().slice(0, 40);
+
+  const payload = sanitizeForFirestore({
+    id: commentId,
+    contentId: cleanContentId,
+    contentType: params.contentType,
+    userId: currentUser.uid,
+    username: uname,
+    userName: uname,
+    userPhoto: photo,
+    userRole: roleLabel,
+    commentText: trimmed,
+    message: trimmed,
+    isEdited: false,
+    status: "ACTIVE",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(firestoreDb, COLLECTIONS.COMMENTS, commentId), payload);
+    return {
+      ok: true,
+      comment: MAPPERS[STORAGE_KEYS.COMMENTS].fromDoc(commentId, payload),
+    };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.CREATE, `${COLLECTIONS.COMMENTS}/${commentId}`);
+    return {
+      ok: false,
+      error:
+        err?.code === "permission-denied"
+          ? "Izin ditolak saat menyimpan komentar. Pastikan akun Anda sudah login."
+          : err?.message || "Gagal menyimpan komentar ke database.",
+    };
+  }
+}
+
+/**
+ * Updates only the caller's own comment (enforced both client-side and in Firestore rules).
+ */
+export async function updateFirestoreComment(params: {
+  commentId: string;
+  ownerUserId: string;
+  text: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (currentUser.uid !== params.ownerUserId) {
+    return { ok: false, error: "Anda hanya dapat mengedit komentar milik sendiri." };
+  }
+  const cleanId = safeDocId(params.commentId || "");
+  if (!cleanId) {
+    return { ok: false, error: "ID komentar tidak valid." };
+  }
+  const trimmed = String(params.text || "").trim();
+  if (!trimmed) {
+    return { ok: false, error: "Komentar tidak boleh kosong." };
+  }
+  if (trimmed.length > MAX_COMMENT_LENGTH) {
+    return { ok: false, error: `Komentar maksimal ${MAX_COMMENT_LENGTH} karakter.` };
+  }
+
+  try {
+    await updateDoc(doc(firestoreDb, COLLECTIONS.COMMENTS, cleanId), {
+      message: trimmed,
+      commentText: trimmed,
+      isEdited: true,
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.UPDATE, `${COLLECTIONS.COMMENTS}/${cleanId}`);
+    return {
+      ok: false,
+      error:
+        err?.code === "permission-denied"
+          ? "Anda tidak memiliki izin untuk mengedit komentar ini."
+          : err?.message || "Gagal memperbarui komentar.",
+    };
+  }
+}
+
+/**
+ * Permanently deletes only the caller's own comment (enforced in Firestore rules).
+ */
+export async function deleteFirestoreComment(params: {
+  commentId: string;
+  ownerUserId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    return { ok: false, error: "Silakan login terlebih dahulu." };
+  }
+  if (currentUser.uid !== params.ownerUserId) {
+    return { ok: false, error: "Anda hanya dapat menghapus komentar milik sendiri." };
+  }
+  const cleanId = safeDocId(params.commentId || "");
+  if (!cleanId) {
+    return { ok: false, error: "ID komentar tidak valid." };
+  }
+
+  try {
+    await deleteDoc(doc(firestoreDb, COLLECTIONS.COMMENTS, cleanId));
+    return { ok: true };
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.DELETE, `${COLLECTIONS.COMMENTS}/${cleanId}`);
+    return {
+      ok: false,
+      error:
+        err?.code === "permission-denied"
+          ? "Anda tidak memiliki izin untuk menghapus komentar ini."
+          : err?.message || "Gagal menghapus komentar.",
+    };
+  }
+}
+
+/**
+ * Queries Firestore directly for all content matching a tag while strictly respecting visibility & role access.
+ */
+export async function fetchContentByTag(
+  rawTag: string,
+  currentUserId?: string | null,
+  isStaff = false
+): Promise<{ type: "blog" | "photo" | "video"; item: any }[]> {
+  const needle = String(rawTag || "")
+    .trim()
+    .replace(/^#/, "")
+    .toLowerCase();
+  if (!needle || !isFirebaseConfigured) return [];
+
+  const matchesTag = (tags: unknown): boolean => {
+    if (!Array.isArray(tags)) return false;
+    return tags.some(
+      (t) =>
+        typeof t === "string" &&
+        t.trim().replace(/^#/, "").toLowerCase() === needle
+    );
+  };
+
+  const canView = (entry: any): boolean => {
+    const isPublic = entry.visibility !== "private" && entry.approvalStatus === "APPROVED";
+    const isOwn = Boolean(currentUserId && entry.userId === currentUserId);
+    return isPublic || isOwn || isStaff;
+  };
+
+  const queryCollection = async (
+    colName: string,
+    storageKey: string,
+    type: "blog" | "photo" | "video"
+  ): Promise<{ type: "blog" | "photo" | "video"; item: any }[]> => {
+    const docMap = new Map<string, any>();
+
+    try {
+      const publicSnap = await getDocs(
+        query(
+          collection(firestoreDb, colName),
+          where("visibility", "==", "public"),
+          where("approvalStatus", "==", "APPROVED"),
+          limit(120)
+        )
+      );
+      publicSnap.docs.forEach((d) => docMap.set(d.id, d.data()));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, colName);
+    }
+
+    if (currentUserId) {
       try {
-        unsub();
+        const ownSnap = await getDocs(
+          query(
+            collection(firestoreDb, colName),
+            where("userId", "==", currentUserId),
+            limit(80)
+          )
+        );
+        ownSnap.docs.forEach((d) => docMap.set(d.id, d.data()));
       } catch {
-        // Ignore already-detached listener
+        // Ignore optional own-doc fetch error
       }
     }
+
+    if (isStaff) {
+      try {
+        const staffSnap = await getDocs(query(collection(firestoreDb, colName), limit(120)));
+        staffSnap.docs.forEach((d) => docMap.set(d.id, d.data()));
+      } catch {
+        // Ignore optional staff fetch error
+      }
+    }
+
+    const mapper = MAPPERS[storageKey];
+    const results: { type: "blog" | "photo" | "video"; item: any }[] = [];
+    for (const [id, raw] of docMap.entries()) {
+      if (!canView(raw)) continue;
+      if (!matchesTag(raw.tags)) continue;
+      const mapped = mapper.fromDoc(id, raw);
+      results.push({ type, item: { ...mapped, itemType: type, type } });
+    }
+    return results;
   };
+
+  const [photos, videos, blogs] = await Promise.all([
+    queryCollection(COLLECTIONS.WORKS, STORAGE_KEYS.PHOTOS, "photo"),
+    queryCollection(COLLECTIONS.VIDEOS, STORAGE_KEYS.VIDEOS, "video"),
+    queryCollection(COLLECTIONS.POSTS, STORAGE_KEYS.BLOGS, "blog"),
+  ]);
+
+  return [...photos, ...videos, ...blogs].sort(
+    (a, b) =>
+      new Date(b.item.createdAt || 0).getTime() - new Date(a.item.createdAt || 0).getTime()
+  );
 }

@@ -76,14 +76,87 @@ if (typeof window !== "undefined") {
   });
 }
 
+export const FIRESTORE_UPGRADE_URL =
+  firebaseConfig.projectId && firebaseConfig.firestoreDatabaseId
+    ? `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`
+    : "https://console.firebase.google.com/";
+
+let quotaExceeded = false;
+let quotaExceededMessage: string | null = null;
+const quotaListeners = new Set<(exceeded: boolean, message: string | null) => void>();
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const code = typeof (error as any)?.code === "string" ? (error as any).code.toLowerCase() : "";
+  const msg = (error instanceof Error ? error.message : String(error || "")).toLowerCase();
+  return (
+    code === "resource-exhausted" ||
+    msg.includes("quota limit exceeded") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("free daily read units") ||
+    msg.includes("free daily write units")
+  );
+}
+
+export function isFirestoreQuotaExceeded(): boolean {
+  return quotaExceeded;
+}
+
+export function getFirestoreQuotaMessage(): string | null {
+  return quotaExceededMessage;
+}
+
+export function markFirestoreQuotaExceeded(message?: string): void {
+  const nextMsg =
+    message ||
+    "Kuota harian Cloud Firestore (free tier) telah tercapai. Kuota akan direset otomatis pukul 00:00 waktu Pasifik.";
+  if (quotaExceeded && quotaExceededMessage === nextMsg) return;
+  const wasExceeded = quotaExceeded;
+  quotaExceeded = true;
+  quotaExceededMessage = nextMsg;
+  if (!wasExceeded) {
+    console.warn("[NightVerse Firestore Quota]", nextMsg, "Detail:", FIRESTORE_UPGRADE_URL);
+  }
+  quotaListeners.forEach((cb) => {
+    try {
+      cb(true, quotaExceededMessage);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function resetFirestoreQuotaState(): void {
+  if (!quotaExceeded) return;
+  quotaExceeded = false;
+  quotaExceededMessage = null;
+  quotaListeners.forEach((cb) => {
+    try {
+      cb(false, null);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function onFirestoreQuotaChange(
+  listener: (exceeded: boolean, message: string | null) => void
+): () => void {
+  quotaListeners.add(listener);
+  listener(quotaExceeded, quotaExceededMessage);
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
   rethrow = false
 ): FirestoreErrorInfo {
+  const rawMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -101,7 +174,19 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error("[NightVerse Firestore Error]", JSON.stringify(errInfo));
+
+  if (isQuotaExceededError(error)) {
+    const alreadyTripped = quotaExceeded;
+    markFirestoreQuotaExceeded(
+      "Kuota baca harian Cloud Firestore (free tier) sudah habis. Kuota direset setiap pukul 00:00 waktu Pasifik."
+    );
+    if (!alreadyTripped) {
+      console.warn("[NightVerse Firestore Quota Exceeded]", path || operationType);
+    }
+  } else {
+    console.error("[NightVerse Firestore Error]", JSON.stringify(errInfo));
+  }
+
   if (rethrow) {
     throw new Error(JSON.stringify(errInfo));
   }
@@ -112,10 +197,19 @@ export async function testConnection(): Promise<{
   connected: boolean;
   offline: boolean;
 }> {
+  if (quotaExceeded) {
+    return { connected: false, offline: false };
+  }
   try {
     await getDocFromServer(doc(firestoreDb, "site_settings", "global"));
     return { connected: true, offline: false };
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      markFirestoreQuotaExceeded(
+        "Kuota baca harian Cloud Firestore (free tier) sudah habis. Kuota direset setiap pukul 00:00 waktu Pasifik."
+      );
+      return { connected: false, offline: false };
+    }
     const message = error instanceof Error ? error.message : String(error);
     const offline = message.toLowerCase().includes("the client is offline");
     if (offline) {

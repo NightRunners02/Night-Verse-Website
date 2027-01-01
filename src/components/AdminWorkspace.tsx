@@ -83,6 +83,8 @@ import { validateFaviconFile, DEFAULT_FAVICON_URL } from "../lib/favicon.js";
 import { validateLogoUrl } from "../lib/logo.js";
 import { DocumentationManagement } from "./DocumentationManagement.js";
 import { TicketCenter } from "./TicketCenter.js";
+import { UploadLimitsSettingsCard } from "./UploadLimitsSettingsCard.js";
+import { formatUploadLimitMB, DEFAULT_MAX_PHOTO_SIZE_MB } from "../lib/firestoreMedia.js";
 
 type AdminTab = "overview" | "users" | "moderation" | "tags" | "reports" | "security" | "settings" | "super-admin" | "badges" | "docs";
 
@@ -854,7 +856,7 @@ export const AdminWorkspace: React.FC = () => {
       return;
     }
 
-    const validation = validateFaviconFile(file);
+    const validation = validateFaviconFile(file, systemSettings?.maxImageSizeMB);
     if (!validation.isValid) {
       triggerToast("Format File Tidak Valid ⚠️", validation.error || "File tidak memenuhi syarat.", "error");
       e.target.value = "";
@@ -956,22 +958,17 @@ export const AdminWorkspace: React.FC = () => {
     const {
       faviconUrl: _omitUrl,
       faviconUpdatedAt: _omitUpdatedAt,
+      maxImageSizeMB: _omitMaxImage,
+      maxVideoSizeMB: _omitMaxVideo,
+      uploadConfigUpdatedAt: _omitUploadAt,
+      uploadConfigUpdatedBy: _omitUploadBy,
       mediaApproval,
       ...restSettings
     } = localSettings;
-    const clampedMaxImage = Math.min(15, Math.max(1, Math.round(Number(restSettings.maxImageSizeMB) || 5)));
-    const clampedMaxVideo = Math.min(30, Math.max(1, Math.round(Number(restSettings.maxVideoSizeMB) || 25)));
     const payload: Partial<SystemSettings> = {
       ...restSettings,
-      maxImageSizeMB: clampedMaxImage,
-      maxVideoSizeMB: clampedMaxVideo,
       ...(user?.role === "SUPER_ADMIN" ? { mediaApproval } : {}),
     };
-    setLocalSettings((prev) => ({
-      ...prev,
-      maxImageSizeMB: clampedMaxImage,
-      maxVideoSizeMB: clampedMaxVideo,
-    }));
     const saved = await saveSystemSettings(payload);
     if (saved) {
       loadAllAdminMetrics();
@@ -3782,7 +3779,7 @@ export const AdminWorkspace: React.FC = () => {
                             {stagedFaviconFile ? stagedFaviconFile.name : "Klik atau seret file ke sini untuk mengunggah"}
                           </p>
                           <p className="text-[10px] text-slate-500 font-mono mt-0.5">
-                            Dukungan format: .ICO, .PNG, .SVG (Maks. 2MB)
+                            Dukungan format: .ICO, .PNG, .SVG (Maks. {formatUploadLimitMB(systemSettings?.maxImageSizeMB || DEFAULT_MAX_PHOTO_SIZE_MB)})
                           </p>
                         </div>
                         {stagedFaviconFile && (
@@ -3801,7 +3798,7 @@ export const AdminWorkspace: React.FC = () => {
                       </div>
                       <div className="p-2 bg-slate-950/80 border border-slate-850 rounded-xl">
                         <span className="text-slate-500 block">MAX SIZE</span>
-                        <strong className="text-cyan-300">2.0 MB</strong>
+                        <strong className="text-cyan-300">{formatUploadLimitMB(systemSettings?.maxImageSizeMB || DEFAULT_MAX_PHOTO_SIZE_MB)}</strong>
                       </div>
                       <div className="p-2 bg-slate-950/80 border border-slate-850 rounded-xl">
                         <span className="text-slate-500 block">CACHE</span>
@@ -3977,6 +3974,21 @@ export const AdminWorkspace: React.FC = () => {
 
             </div>
 
+            {/* Dynamic Photo & Video Upload Limits Configuration Cards */}
+            <div className="p-5 sm:p-6 bg-slate-950/70 border border-slate-850 rounded-3xl">
+              <UploadLimitsSettingsCard
+                systemSettings={systemSettings}
+                isAdmin={user.role === "ADMIN" || user.role === "SUPER_ADMIN"}
+                onSaveLimits={async (updates) => {
+                  const ok = await saveSystemSettings(updates);
+                  if (ok) {
+                    loadAllAdminMetrics();
+                  }
+                  return ok;
+                }}
+              />
+            </div>
+
             {/* Settings input forms list */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
               
@@ -4105,44 +4117,7 @@ export const AdminWorkspace: React.FC = () => {
 
               <div className="space-y-4">
                 
-                <span className="text-[10px] uppercase font-mono tracking-widest text-cyan-400 font-black block border-l-2 border-cyan-400 pl-2">Upload Files bounds & SEO</span>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-[10.5px] font-mono text-slate-450 block">Max Image limit (MB) • 1–15</label>
-                    <input 
-                      type="number"
-                      min={1}
-                      max={15}
-                      value={localSettings.maxImageSizeMB ?? ""}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setLocalSettings(prev => ({
-                          ...prev,
-                          maxImageSizeMB: raw === "" ? 5 : Math.min(15, Math.max(1, Math.round(Number(raw) || 1))),
-                        }));
-                      }}
-                      className="w-full bg-slate-900 border border-slate-850 rounded-xl py-3 px-4 text-slate-200 focus:outline-none focus:border-cyan-400 font-mono"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[10.5px] font-mono text-slate-450 block">Max Video size limits (MB) • 1–30</label>
-                    <input 
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={localSettings.maxVideoSizeMB ?? ""}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setLocalSettings(prev => ({
-                          ...prev,
-                          maxVideoSizeMB: raw === "" ? 25 : Math.min(30, Math.max(1, Math.round(Number(raw) || 1))),
-                        }));
-                      }}
-                      className="w-full bg-slate-900 border border-slate-850 rounded-xl py-3 px-4 text-slate-200 focus:outline-none focus:border-cyan-400 font-mono"
-                    />
-                  </div>
-                </div>
+                <span className="text-[10px] uppercase font-mono tracking-widest text-cyan-400 font-black block border-l-2 border-cyan-400 pl-2">Media Formats & SEO</span>
 
                 <div className="space-y-1.5">
                   <label className="text-[10.5px] font-mono text-slate-450 block">Allowed Media Formats (pisahkan dengan koma)</label>
@@ -4160,7 +4135,7 @@ export const AdminWorkspace: React.FC = () => {
                     className="w-full bg-slate-900 border border-slate-850 rounded-xl py-3 px-4 text-slate-200 focus:outline-none focus:border-cyan-400 font-mono text-xs"
                   />
                   <p className="text-[10px] text-slate-500 font-sans">
-                    Perubahan batas ukuran & format langsung tersinkron ke Firestore saat disimpan dan berlaku di Media Library & Create Blog.
+                    Format file yang diizinkan langsung tersinkron ke Firestore saat disimpan dan berlaku di seluruh fitur upload.
                   </p>
                 </div>
 

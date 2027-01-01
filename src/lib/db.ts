@@ -16,6 +16,7 @@ import {
   isKeyPendingSync,
   setFirestoreRoleHint,
 } from "./firestoreService.js";
+import { isFirestoreQuotaExceeded } from "./firebase.js";
 import type { Role as FirebaseRole } from "../types.js";
 
 // Keys for Storage
@@ -468,8 +469,70 @@ export const initDB = async (options?: { uid?: string | null; role?: FirebaseRol
   dbInitialized = true;
 };
 
+// Apply bounded realtime onSnapshot data directly into memory cache (zero extra getDocs calls)
+export const applyRealtimeCollectionUpdate = (
+  key: string,
+  value: any,
+  options?: { uid?: string | null; role?: FirebaseRole | null }
+): void => {
+  if (value === undefined || isKeyPendingSync(key)) return;
+
+  const isStaff = options?.role === "ADMIN" || options?.role === "SUPER_ADMIN";
+  const isContentList =
+    key === KEYS.BLOGS || key === KEYS.PHOTOS || key === KEYS.VIDEOS;
+
+  suppressRemoteSync = true;
+  try {
+    if (isContentList && Array.isArray(value)) {
+      const incomingIds = new Set(value.map((item: any) => item?.id).filter(Boolean));
+      let nextList = [...value];
+
+      // Non-staff realtime queries only return public + approved docs;
+      // preserve the logged-in user's own private/pending drafts already in cache.
+      if (!isStaff && options?.uid && Array.isArray(CACHE[key])) {
+        const ownNonPublic = CACHE[key].filter((existing: any) => {
+          if (!existing?.id || incomingIds.has(existing.id)) return false;
+          if (existing.userId !== options.uid) return false;
+          const isPublicApproved =
+            existing.visibility !== "private" && existing.approvalStatus === "APPROVED";
+          return !isPublicApproved;
+        });
+        if (ownNonPublic.length > 0) {
+          nextList = [...value, ...ownNonPublic];
+        }
+      }
+
+      nextList.sort(
+        (a: any, b: any) =>
+          new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+      );
+      CACHE[key] = nextList;
+    } else if (key === KEYS.COMMENTS && Array.isArray(value)) {
+      CACHE[key] = [...value].sort(
+        (a: any, b: any) =>
+          new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+      );
+    } else {
+      CACHE[key] = value;
+    }
+  } finally {
+    suppressRemoteSync = false;
+  }
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("nightverse_db_updated", {
+        detail: { source: "firebase-realtime", key },
+      })
+    );
+  }
+};
+
 // Pull live latest state from Firebase Firestore into memory cache
 export const refreshDB = async (options?: { uid?: string | null; role?: FirebaseRole | null }): Promise<boolean> => {
+  if (isFirestoreQuotaExceeded()) {
+    return false;
+  }
   if (options?.role) {
     setFirestoreRoleHint(options.role);
   }
@@ -1630,10 +1693,10 @@ export const db = {
       const rawImgLimit = Number(stored?.maxImageSizeMB);
       const rawVidLimit = Number(stored?.maxVideoSizeMB);
       const maxImageSizeMB = Number.isFinite(rawImgLimit) && rawImgLimit > 0
-        ? Math.min(15, Math.max(1, rawImgLimit))
+        ? Math.min(2048, Math.max(1, Math.round(rawImgLimit)))
         : DEFAULT_SYSTEM_SETTINGS.maxImageSizeMB;
       const maxVideoSizeMB = Number.isFinite(rawVidLimit) && rawVidLimit > 0
-        ? Math.min(30, Math.max(1, rawVidLimit))
+        ? Math.min(10240, Math.max(1, Math.round(rawVidLimit)))
         : DEFAULT_SYSTEM_SETTINGS.maxVideoSizeMB;
       const allowedFormats = Array.isArray(stored?.allowedFormats) && stored.allowedFormats.length > 0
         ? stored.allowedFormats
@@ -1650,6 +1713,8 @@ export const db = {
         exploreItemsPerPage,
         maxImageSizeMB,
         maxVideoSizeMB,
+        uploadConfigUpdatedAt: stored?.uploadConfigUpdatedAt,
+        uploadConfigUpdatedBy: stored?.uploadConfigUpdatedBy,
         allowedFormats,
       };
     },
@@ -1659,10 +1724,10 @@ export const db = {
         ? (typeof updates.logoUrl === "string" && updates.logoUrl.trim() ? updates.logoUrl.trim() : undefined)
         : current.logoUrl;
       const nextMaxImage = updates.maxImageSizeMB !== undefined
-        ? Math.min(15, Math.max(1, Math.round(Number(updates.maxImageSizeMB) || 5)))
+        ? Math.min(2048, Math.max(1, Math.round(Number(updates.maxImageSizeMB) || 5)))
         : current.maxImageSizeMB;
       const nextMaxVideo = updates.maxVideoSizeMB !== undefined
-        ? Math.min(30, Math.max(1, Math.round(Number(updates.maxVideoSizeMB) || 25)))
+        ? Math.min(10240, Math.max(1, Math.round(Number(updates.maxVideoSizeMB) || 25)))
         : current.maxVideoSizeMB;
       const nextFormats = Array.isArray(updates.allowedFormats)
         ? Array.from(
@@ -1679,6 +1744,8 @@ export const db = {
         logoUrl: nextLogoUrl,
         maxImageSizeMB: nextMaxImage,
         maxVideoSizeMB: nextMaxVideo,
+        uploadConfigUpdatedAt: updates.uploadConfigUpdatedAt ?? current.uploadConfigUpdatedAt,
+        uploadConfigUpdatedBy: updates.uploadConfigUpdatedBy ?? current.uploadConfigUpdatedBy,
         allowedFormats: nextFormats.length > 0 ? nextFormats : DEFAULT_SYSTEM_SETTINGS.allowedFormats,
         mediaApproval: updates.mediaApproval 
           ? { ...current.mediaApproval, ...updates.mediaApproval }

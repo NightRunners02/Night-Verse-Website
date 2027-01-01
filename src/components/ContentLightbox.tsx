@@ -7,10 +7,18 @@ import { getAspectRatioClass } from "./ContentCreator.js";
 import { RoleBadge, BadgeType } from "./RoleBadge.js";
 import { VideoPlayer, VideoDisplayMode } from "./VideoPlayer.js";
 import { ResolvedImg } from "./ResolvedMedia.js";
+import { getMediaImageCandidates } from "../lib/firestoreMedia.js";
+import { LightboxCommentsPanel } from "./LightboxCommentsPanel.js";
+import { TagResultsOverlay } from "./TagResultsOverlay.js";
+import { subscribeContentComments } from "../lib/firestoreService.js";
+import { auth } from "../lib/firebase.js";
 
 export const ContentLightbox: React.FC = () => {
-  const { focusedContent, setFocusedContent, token, user, triggerToast, createNotification, viewProfile, followActionCount, toggleFollow, triggerDBSync, triggerSearch, navigateTo, dbActionCount, editUserContent } = useAppState();
+  const { focusedContent, setFocusedContent, token, user, triggerToast, createNotification, viewProfile, followActionCount, toggleFollow, triggerDBSync, dbActionCount, editUserContent, systemSettings } = useAppState();
   const [comments, setComments] = useState<any[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [activeTagView, setActiveTagView] = useState<string | null>(null);
+  const [brandLogoFailed, setBrandLogoFailed] = useState(false);
   const [commentText, setCommentText] = useState("");
   const [hasLiked, setHasLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(0);
@@ -306,11 +314,38 @@ export const ContentLightbox: React.FC = () => {
     }
   }, [focusedContent, user, followActionCount]);
 
+  // Real-time Firestore comments listener scoped to the active content ID
   useEffect(() => {
-    if (focusedContent) {
-      fetchComments();
+    const activeId = focusedContent?.item?.id;
+    const activeType = focusedContent?.type;
+    if (!activeId || !activeType) {
+      setComments([]);
+      setCommentsLoading(false);
+      return;
     }
-  }, [dbActionCount]);
+
+    setCommentsLoading(true);
+    const unsub = subscribeContentComments(
+      activeId,
+      (liveComments) => {
+        setComments(liveComments);
+        setCommentsLoading(false);
+      },
+      () => {
+        // Fallback to locally cached comments if offline
+        fetchComments();
+        setCommentsLoading(false);
+      }
+    );
+
+    return () => {
+      try {
+        unsub();
+      } catch {
+        // Ignore already-unsubscribed listener
+      }
+    };
+  }, [focusedContent?.item?.id, focusedContent?.type]);
 
   const fetchComments = () => {
     if (!focusedContent) return;
@@ -330,10 +365,18 @@ export const ContentLightbox: React.FC = () => {
       if (!mergedMap.has(key)) mergedMap.set(key, c);
     });
     const merged = Array.from(mergedMap.values()).sort(
-      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
     );
     setComments(merged);
   };
+
+  useEffect(() => {
+    setBrandLogoFailed(false);
+  }, [systemSettings?.logoUrl]);
+
+  useEffect(() => {
+    setActiveTagView(null);
+  }, [focusedContent?.item?.id]);
 
   if (!focusedContent) return null;
 
@@ -1447,20 +1490,19 @@ export const ContentLightbox: React.FC = () => {
             </span>
             <div className="flex flex-wrap gap-1.5">
               {g.items.map(tagObj => (
-                <span 
+                <button
+                  type="button"
                   key={tagObj.name}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setFocusedContent(null);
-                    triggerSearch(tagObj.name);
-                    navigateTo("dashboard", "explore");
+                    setActiveTagView(tagObj.name);
                   }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer transition-all active:scale-95 ${g.badgeStyle}`}
-                  title={`Cari #${tagObj.name}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer transition-all active:scale-95 ${g.badgeStyle}`}
+                  title={`Lihat konten dengan tag #${tagObj.name}`}
                 >
                   <span>#{tagObj.name}</span>
                   {tagObj.isAmbiguous && <span className="text-amber-400 font-bold" title="Ambiguous Tag">(?)</span>}
-                </span>
+                </button>
               ))}
             </div>
           </div>
@@ -1469,22 +1511,113 @@ export const ContentLightbox: React.FC = () => {
     );
   };
 
+  const renderBrandMark = (compact = false) => (
+    <div className={`inline-flex items-center gap-1.5 select-none ${compact ? "" : "opacity-90"}`}>
+      {systemSettings?.logoUrl && !brandLogoFailed ? (
+        <img
+          src={systemSettings.logoUrl}
+          onError={() => setBrandLogoFailed(true)}
+          alt={systemSettings?.logoText || "NightVerse"}
+          className={`${compact ? "w-5 h-5" : "w-5 h-5"} rounded-md object-contain bg-slate-950 p-0.5 border border-slate-800/80`}
+        />
+      ) : (
+        <span className="w-5 h-5 rounded-md bg-gradient-to-tr from-purple-600 to-indigo-500 p-[1px] inline-flex shrink-0">
+          <span className="w-full h-full bg-slate-950 rounded-[5px] flex items-center justify-center text-[10px] leading-none">
+            {systemSettings?.faviconEmoji || "🌌"}
+          </span>
+        </span>
+      )}
+      {!compact && (
+        <span className="font-space font-black tracking-wider text-[10px] uppercase bg-clip-text text-transparent bg-gradient-to-r from-white via-indigo-200 to-purple-400">
+          {systemSettings?.logoText || "NIGHTVERSE"}
+        </span>
+      )}
+    </div>
+  );
+
+  const notifyOwnerOnComment = (text: string) => {
+    if (!user || user.id === item.userId) return;
+    createNotification({
+      userId: item.userId,
+      triggeredById: user.id,
+      triggeredByAvatar: user.profile?.avatarUrl,
+      title: "New Comment",
+      message: `${user.username} commented on your ${type}: "${item.title}"`,
+      category: "SOCIAL",
+      type: "COMMENT",
+      link: `${type.toUpperCase()}:${item.id}`
+    });
+  };
+
+  const renderCommentsModule = (compact = false) => (
+    <LightboxCommentsPanel
+      contentId={item.id}
+      contentType={type}
+      contentTitle={item.title || ""}
+      contentOwnerId={item.userId || ""}
+      comments={comments}
+      loading={commentsLoading}
+      isCommentsMuted={isCommentsMuted}
+      currentUser={user}
+      hasAuthSession={Boolean(token && auth.currentUser)}
+      onViewProfile={(uid) => {
+        setFocusedContent(null);
+        viewProfile(uid);
+      }}
+      onNotifyContentOwner={notifyOwnerOnComment}
+      onToast={triggerToast}
+      compact={compact}
+    />
+  );
+
+  const renderTagOverlay = () => (
+    <AnimatePresence>
+      {activeTagView && (
+        <TagResultsOverlay
+          tag={activeTagView}
+          currentUserId={auth.currentUser?.uid || user?.id || null}
+          isStaff={Boolean(isAdmin)}
+          brandMark={renderBrandMark(false)}
+          onBack={() => setActiveTagView(null)}
+          onCloseAll={() => {
+            setActiveTagView(null);
+            setFocusedContent(null);
+          }}
+          onSelectContent={(entry) => {
+            setActiveTagView(null);
+            setFocusedContent(entry);
+          }}
+        />
+      )}
+    </AnimatePresence>
+  );
+
   const renderMediaElement = () => {
     if (isDocPhoto) {
+      const photoSources = getMediaImageCandidates(item, "photo");
       return (
-        <img 
-          src={item.url || undefined} 
-          alt={item.title} 
-          onLoad={handleImageLoad}
-          referrerPolicy="no-referrer"
-          className="w-full h-full object-contain select-none transition-all duration-300"
-        />
+        <div className="relative z-10 w-full h-full min-h-[260px] flex items-center justify-center p-2 sm:p-4">
+          <ResolvedImg
+            src={photoSources[0]}
+            fallbackSrcs={photoSources.slice(1)}
+            alt={item.title || "NightVerse Photo"}
+            onLoad={handleImageLoad}
+            showRetry
+            fallbackText="Foto gagal dimuat atau tautan sudah tidak valid."
+            className="w-full h-full max-w-full max-h-full object-contain select-none transition-all duration-300"
+            placeholderClassName="w-full h-full min-h-[260px] flex flex-col items-center justify-center gap-3 bg-slate-950 text-slate-400 p-6 text-center select-none"
+          />
+        </div>
       );
     }
 
     if (isDocVideo) {
-      const allUrls = (item.videoUrls && item.videoUrls.length > 0) ? item.videoUrls : [item.url];
-      const currentUrl = allUrls[activeEmbedIndex] || allUrls[0] || item.url || "";
+      const rawUrls = (item.videoUrls && item.videoUrls.length > 0)
+        ? item.videoUrls
+        : [item.url, item.downloadURL].filter(Boolean);
+      const persistentUrls = rawUrls.filter((u: string) => u && !u.startsWith("blob:"));
+      const allUrls = persistentUrls.length > 0 ? persistentUrls : rawUrls;
+      const currentUrl = allUrls[activeEmbedIndex] || allUrls[0] || item.url || item.downloadURL || "";
       const isEmbed = item.sourceType === "EMBED" || item.sourceType === "Real-time Embed" || allUrls.length > 1 || currentUrl.includes("youtube.com") || currentUrl.includes("vimeo.com") || currentUrl.includes("youtu.be");
 
       if (isEmbed) {
@@ -1516,10 +1649,11 @@ export const ContentLightbox: React.FC = () => {
         );
       } else {
         const directUrls = allUrls.filter((u: string) => u && !u.includes("youtube.com") && !u.includes("youtu.be") && !u.includes("vimeo.com"));
+        const videoThumbs = getMediaImageCandidates(item, "video");
         return (
           <VideoPlayer
-            src={currentVideoUrl || currentUrl}
-            poster={item.thumbnailUrl || undefined}
+            src={currentVideoUrl && !currentVideoUrl.startsWith("blob:") ? currentVideoUrl : currentUrl}
+            poster={videoThumbs[0] || undefined}
             title={item.title || "NightVerse Video"}
             renditions={Array.isArray(item.renditions) ? item.renditions : []}
             videoUrls={directUrls}
@@ -1637,158 +1771,15 @@ export const ContentLightbox: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto custom-scrollbar relative min-h-0">
           <AnimatePresence mode="wait">
-            {activeTab === 'write' && (
-              <motion.div 
-                key="write"
+            {(activeTab === 'write' || activeTab === 'list') && (
+              <motion.div
+                key="comments-drawer"
                 initial={{ opacity: 0, x: 10 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -10 }}
-                className="absolute inset-0 flex flex-col"
+                className="absolute inset-0 overflow-y-auto p-4 custom-scrollbar bg-slate-900/20"
               >
-                <div className="p-5 flex-1 bg-slate-950/10 overflow-y-auto custom-scrollbar">
-                  {isCommentsMuted ? (
-                    <div className="flex flex-col items-center justify-center h-full text-center p-6 border border-dashed border-rose-900/50 rounded-2xl bg-rose-950/20 space-y-3">
-                      <div className="p-3.5 bg-rose-950/50 rounded-2xl border border-rose-850 text-rose-400">
-                        <MessageSquareOff className="w-8 h-8" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm font-bold text-slate-100 font-space">Comments Disabled</h4>
-                        <p className="text-xs text-slate-400 mt-1 max-w-[280px] leading-relaxed">
-                          Pemilik konten telah menonaktifkan fitur komentar untuk postingan ini. Diskusi tidak dapat dilakukan.
-                        </p>
-                      </div>
-                      <div className="pt-2 flex flex-col sm:flex-row items-center gap-2">
-                        <span className="text-[9px] font-mono font-bold px-2.5 py-1 rounded bg-rose-950/60 text-rose-400 border border-rose-900/60 uppercase tracking-widest">
-                          Engagement: MUTED
-                        </span>
-                        {comments.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('list')}
-                            className="text-[10px] font-bold text-purple-400 hover:text-purple-300 underline font-mono cursor-pointer"
-                          >
-                            Lihat {comments.length} komentar lama
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ) : token ? (
-                    <div className="space-y-4">
-                      <div className="flex items-center gap-3 mb-2">
-                        <img 
-                          src={user?.profile?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${user?.username}`} 
-                          className="w-8 h-8 rounded-lg border border-slate-700 object-cover bg-slate-800 shadow-sm" 
-                          alt="Me" 
-                        />
-                        <div className="flex flex-col">
-                          <span className="text-[10px] font-bold text-white">@{user?.username}</span>
-                          <span className="text-[8px] text-slate-500 uppercase tracking-widest">Authorized Identity</span>
-                        </div>
-                      </div>
-                      <textarea 
-                        placeholder="Write your comment..." 
-                        value={commentText}
-                        onChange={(e) => setCommentText(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs text-white focus:border-purple-500/50 outline-none transition-all resize-none min-h-[120px] custom-scrollbar font-sans leading-relaxed"
-                      />
-                      <div className="flex justify-end">
-                        <button 
-                          onClick={submitComment}
-                          disabled={!commentText.trim()}
-                          className="px-6 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl font-bold text-[10px] uppercase tracking-widest transition-all shadow-lg shadow-purple-900/20 active:scale-95 cursor-pointer"
-                        >
-                          Post Transmission
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center h-full text-center p-6 border border-dashed border-slate-800 rounded-2xl bg-slate-900/20">
-                      <Globe className="w-8 h-8 text-slate-700 mb-3" />
-                      <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.2em]">Neural Link Required</p>
-                      <p className="text-[9px] text-slate-600 mt-1">Connect your identity to interact with this transmission.</p>
-                    </div>
-                  )}
-                </div>
-              </motion.div>
-            )}
-
-            {activeTab === 'list' && (
-              <motion.div 
-                key="list"
-                initial={{ opacity: 0, x: 10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -10 }}
-                className="absolute inset-0 flex flex-col"
-              >
-                <div className="flex-1 overflow-y-auto p-5 space-y-4 custom-scrollbar bg-slate-900/20">
-                  {isCommentsMuted && (
-                    <div className="p-3 bg-rose-950/30 border border-rose-900/50 rounded-xl flex items-center gap-2.5 text-rose-300 text-xs font-mono">
-                      <MessageSquareOff className="w-4 h-4 shrink-0 text-rose-400" />
-                      <span>Komentar dinonaktifkan oleh pemilik konten. Arsip riwayat komentar sebelumnya tetap tersimpan.</span>
-                    </div>
-                  )}
-                  {comments.length === 0 ? (
-                    <div className="text-center py-20 px-6">
-                      <div className="p-4 bg-slate-800/30 rounded-full w-fit mx-auto mb-4 border border-slate-800">
-                        <MessageSquare className="w-8 h-8 text-slate-700" />
-                      </div>
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest font-space">No Signals Yet</p>
-                    </div>
-                  ) : (
-                    [...comments].reverse().map((cm) => {
-                      const commentUser = db.users.getById(cm.userId);
-                      const displayUsername = commentUser?.username || cm.username;
-                      const displayAvatar = commentUser?.profile?.avatarUrl || cm.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${displayUsername}`;
-
-                      return (
-                        <motion.div 
-                          layout
-                          initial={{ opacity: 0, y: 10 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          key={cm.id} 
-                          className="flex flex-col bg-slate-800/20 p-5 rounded-2xl border border-slate-800/50 hover:border-slate-700 transition-colors shadow-sm"
-                        >
-                          <div className="flex items-center justify-between mb-4">
-                            <div className="flex items-center gap-3">
-                              <img 
-                                src={displayAvatar} 
-                                className="w-10 h-10 rounded-xl border border-slate-800 object-cover shrink-0 bg-slate-800 cursor-pointer hover:border-purple-500 transition-all shadow-md"
-                                alt={displayUsername}
-                                onClick={() => {
-                                  setFocusedContent(null);
-                                  viewProfile(cm.userId);
-                                }}
-                              />
-                              <div className="flex flex-col">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span 
-                                    className="text-xs font-bold text-slate-100 hover:text-purple-400 transition-colors cursor-pointer truncate font-space"
-                                    onClick={() => {
-                                      setFocusedContent(null);
-                                      viewProfile(cm.userId);
-                                    }}
-                                  >
-                                    @{displayUsername}
-                                  </span>
-                                  <RoleBadge role={commentUser?.profile?.activeBadge || commentUser?.role || "USER"} size="xs" />
-                                </div>
-                                <span className="text-[9px] font-mono text-slate-600 uppercase tracking-[0.2em] mt-0.5">
-                                  Neural Signal
-                                </span>
-                              </div>
-                            </div>
-                            <span className="text-[10px] font-mono text-slate-500 shrink-0 bg-slate-950/40 px-2.5 py-1 rounded-full border border-slate-800">
-                              {new Date(cm.createdAt).toLocaleDateString()}
-                            </span>
-                          </div>
-                          <p className="text-[13px] leading-relaxed text-slate-300 break-words font-sans selection:bg-purple-500/30">
-                            {cm.content}
-                          </p>
-                        </motion.div>
-                      );
-                    })
-                  )}
-                </div>
+                {renderCommentsModule(true)}
               </motion.div>
             )}
 
@@ -1814,11 +1805,18 @@ export const ContentLightbox: React.FC = () => {
                         className="group flex gap-4 p-3 rounded-2xl hover:bg-slate-800/40 transition-all cursor-pointer border border-transparent hover:border-slate-700/50"
                       >
                         <div className="w-28 h-18 rounded-xl overflow-hidden shrink-0 border border-slate-800 bg-slate-950">
-                          <img 
-                            src={ri.thumbnailUrl || ri.url} 
-                            className="w-full h-full object-cover transition-transform group-hover:scale-110" 
-                            alt={ri.title} 
-                          />
+                          {(() => {
+                            const riSources = getMediaImageCandidates(ri, ri.itemType || ri.type || type);
+                            return (
+                              <ResolvedImg
+                                src={riSources[0]}
+                                fallbackSrcs={riSources.slice(1)}
+                                className="w-full h-full object-cover transition-transform group-hover:scale-110"
+                                alt={ri.title || ""}
+                                placeholderClassName="w-full h-full flex items-center justify-center bg-slate-950 text-slate-600"
+                              />
+                            );
+                          })()}
                         </div>
                         <div className="flex-1 min-w-0 flex flex-col justify-center">
                           <h5 className="text-xs font-bold text-slate-200 truncate group-hover:text-purple-400">{ri.title}</h5>
@@ -1888,6 +1886,9 @@ export const ContentLightbox: React.FC = () => {
       >
         {/* Header Title & Creator Bar */}
         <div className="p-5 border-b border-slate-800/60 shrink-0 bg-slate-950/40">
+          <div className="flex items-center justify-between gap-2 mb-3 pr-10">
+            {renderBrandMark(false)}
+          </div>
           <div className="flex items-center gap-3 mb-3 pr-8 min-w-0">
             <img 
               src={db.users.getById(item.userId)?.profile?.avatarUrl || item.authorAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${item.authorName}`} 
@@ -2076,59 +2077,8 @@ export const ContentLightbox: React.FC = () => {
               )}
 
               {desktopTab === 'comments' && (
-                <motion.div key="comments" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-4">
-                  {/* Input or Muted */}
-                  {isCommentsMuted ? (
-                    <div className="p-4 bg-rose-950/20 border border-rose-900/40 rounded-2xl text-rose-300 text-xs font-mono">
-                      <MessageSquareOff className="w-4 h-4 inline mr-2 text-rose-400" />
-                      Komentar dinonaktifkan untuk konten ini.
-                    </div>
-                  ) : (
-                    <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800">
-                      {token ? (
-                        <div className="space-y-2">
-                          <textarea 
-                            placeholder="Tambah komentar..." 
-                            value={commentText}
-                            onChange={(e) => setCommentText(e.target.value)}
-                            className="w-full bg-slate-900 border border-slate-800 rounded-lg p-2.5 text-xs text-white focus:border-purple-500 outline-none resize-none min-h-[70px] font-sans"
-                          />
-                          <div className="flex justify-end">
-                            <button 
-                              onClick={() => submitComment()}
-                              disabled={!commentText.trim()}
-                              className="px-4 py-1.5 bg-purple-600 text-white rounded-lg text-[9px] font-black uppercase tracking-widest disabled:opacity-50 cursor-pointer"
-                            >
-                              Kirim
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="text-[10px] text-slate-500 text-center py-2 font-mono">Silakan login untuk berkomentar</p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Comments List */}
-                  <div className="space-y-2.5">
-                    {comments.length === 0 ? (
-                      <div className="text-center py-10 bg-slate-950/20 rounded-2xl border border-dashed border-slate-800">
-                        <MessageSquare className="w-6 h-6 text-slate-700 mx-auto mb-2" />
-                        <p className="text-[10px] text-slate-500 font-mono uppercase">Belum ada komentar</p>
-                      </div>
-                    ) : (
-                      [...comments].reverse().map((cm) => (
-                        <div key={cm.id} className="bg-slate-950/40 p-3 rounded-xl border border-slate-800/80">
-                          <div className="flex items-[#10141d] gap-2 mb-1.5">
-                            <img src={cm.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${cm.username}`} className="w-6 h-6 rounded-full border border-slate-700" alt="" />
-                            <span className="text-xs font-bold text-slate-200">@{cm.username}</span>
-                            <span className="text-[8px] text-slate-500 font-mono ml-auto">{new Date(cm.createdAt).toLocaleDateString()}</span>
-                          </div>
-                          <p className="text-xs text-slate-300 font-sans leading-relaxed">{cm.content}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                <motion.div key="comments" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                  {renderCommentsModule(false)}
                 </motion.div>
               )}
 
@@ -2180,7 +2130,13 @@ export const ContentLightbox: React.FC = () => {
                         onClick={() => setFocusedContent({ type, item: ri })}
                         className="flex gap-3 p-2 bg-slate-950/40 hover:bg-slate-800/60 rounded-xl border border-slate-800/60 transition-all cursor-pointer"
                       >
-                        <ResolvedImg src={ri.thumbnailUrl || ri.url} className="w-20 h-14 rounded-lg object-cover shrink-0 border border-slate-800" alt="" />
+                        <ResolvedImg
+                          src={getMediaImageCandidates(ri, ri.itemType || ri.type || type)[0]}
+                          fallbackSrcs={getMediaImageCandidates(ri, ri.itemType || ri.type || type).slice(1)}
+                          className="w-20 h-14 rounded-lg object-cover shrink-0 border border-slate-800"
+                          alt={ri.title || ""}
+                          placeholderClassName="w-20 h-14 rounded-lg shrink-0 border border-slate-800 bg-slate-950 flex items-center justify-center text-slate-600"
+                        />
                         <div className="min-w-0 flex-1 flex flex-col justify-center">
                           <h5 className="text-xs font-bold text-slate-100 truncate">{ri.title}</h5>
                           <p className="text-[9px] text-slate-400 font-mono">@{ri.authorName}</p>
@@ -2213,21 +2169,33 @@ export const ContentLightbox: React.FC = () => {
           >
             {/* Scrollable Blog Content */}
             <div className="w-full h-full overflow-y-auto p-4 pb-48 custom-scrollbar">
-              <button 
-                onClick={() => setFocusedContent(null)}
-                className="absolute top-4 right-4 z-40 p-2 bg-slate-900/60 text-white rounded-full backdrop-blur-md border border-slate-800 transition-colors cursor-pointer"
-                title="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                {renderBrandMark(false)}
+                <button
+                  onClick={() => setFocusedContent(null)}
+                  className="p-2 bg-slate-900/80 text-white rounded-full backdrop-blur-md border border-slate-800 transition-colors cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
               
-              {item.thumbnailUrl && (
-                <img 
-                  src={item.thumbnailUrl} 
-                  className="w-full h-48 object-cover rounded-2xl mb-4 border border-slate-800 shadow-lg"
-                  alt="cover"
-                />
-              )}
+              {(() => {
+                const blogSources = getMediaImageCandidates(item, "blog");
+                if (blogSources.length === 0) return null;
+                return (
+                  <div className="w-full min-h-[192px] h-48 rounded-2xl mb-4 border border-slate-800 shadow-lg overflow-hidden bg-slate-950">
+                    <ResolvedImg
+                      src={blogSources[0]}
+                      fallbackSrcs={blogSources.slice(1)}
+                      showRetry
+                      className="w-full h-full object-cover"
+                      alt={item.title || "Article cover"}
+                      placeholderClassName="w-full h-48 flex flex-col items-center justify-center gap-2 bg-slate-950 text-slate-400 p-4 text-center"
+                    />
+                  </div>
+                );
+              })()}
               <span className="text-purple-400 font-bold text-xs mb-2 block uppercase tracking-widest font-space">✦ Article</span>
               <h1 className="text-xl font-extrabold text-slate-50 mb-4 font-space leading-tight">{item.title}</h1>
               
@@ -2415,6 +2383,7 @@ export const ContentLightbox: React.FC = () => {
               )}
             </AnimatePresence>
             {renderMobileReportModal()}
+            {renderTagOverlay()}
           </motion.div>
         </AnimatePresence>
       );
@@ -2429,21 +2398,32 @@ export const ContentLightbox: React.FC = () => {
           className="fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-y-auto custom-scrollbar"
         >
           {/* Top Section: Media Viewport */}
-          <div className="relative w-full shrink-0 bg-black flex items-center justify-center overflow-hidden z-10 shadow-2xl">
-            <div className="w-full" style={{ 
-              height: ratioMode === 'portrait' ? '55vh' : 'auto', 
-              aspectRatio: ratioMode !== 'portrait' ? aspectRatio : 'auto',
-              maxHeight: isDocPhoto ? '65vh' : 'auto'
-            }}>
+          <div className="relative w-full min-h-[280px] shrink-0 bg-black flex items-center justify-center overflow-hidden z-10 shadow-2xl">
+            <div
+              className={`relative w-full min-h-[280px] flex items-center justify-center ${
+                isDocPhoto ? "h-[52vh] max-h-[65vh]" : ""
+              }`}
+              style={
+                isDocPhoto
+                  ? undefined
+                  : {
+                      height: ratioMode === "portrait" ? "55vh" : "auto",
+                      aspectRatio: ratioMode !== "portrait" ? aspectRatio : undefined,
+                    }
+              }
+            >
               {renderMediaElement()}
             </div>
             
-            {/* Overlay Close Button for Photo (Video has it built-in) */}
+            {/* Overlay Close Button & small brand icon for Photo */}
             {isDocPhoto && (
-               <div className="absolute top-4 left-4 z-50">
-                  <button onClick={() => setFocusedContent(null)} className="p-2 bg-black/40 backdrop-blur-md rounded-full text-white border border-white/10 shadow-xl active:scale-90 transition-transform">
+               <div className="absolute top-4 left-4 right-4 z-50 flex items-center justify-between pointer-events-none">
+                  <button onClick={() => setFocusedContent(null)} className="pointer-events-auto p-2 bg-black/50 backdrop-blur-md rounded-full text-white border border-white/10 shadow-xl active:scale-90 transition-transform">
                     <ChevronLeft className="w-6 h-6" />
                   </button>
+                  <div className="px-2.5 py-1.5 bg-slate-950/75 backdrop-blur-md rounded-full border border-white/10">
+                    {renderBrandMark(false)}
+                  </div>
                </div>
             )}
           </div>
@@ -2555,101 +2535,14 @@ export const ContentLightbox: React.FC = () => {
                 )}
 
                 {mobileTab === 'comments' && (
-                  <motion.div 
+                  <motion.div
                     key="comments"
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -10 }}
-                    className="space-y-6"
+                    className="pb-12"
                   >
-                    {/* Comment Input or Disabled Notice */}
-                    {isCommentsMuted ? (
-                      <div className="bg-rose-950/20 border border-rose-900/40 rounded-3xl p-5 mb-4 shadow-xl flex items-center gap-3.5">
-                        <div className="p-3 bg-rose-950/50 border border-rose-850 rounded-2xl text-rose-400 shrink-0">
-                          <MessageSquareOff className="w-6 h-6" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2 mb-1">
-                            <h4 className="text-xs font-bold text-slate-100 font-space">Comments Disabled</h4>
-                            <span className="text-[8px] font-mono font-bold text-rose-400 bg-rose-950/60 px-1.5 py-0.5 rounded border border-rose-900/60 uppercase">Muted</span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-relaxed font-sans">
-                            Pemilik konten telah menonaktifkan fitur komentar. Arsip diskusi sebelumnya tetap dapat dilihat di bawah.
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-4 mb-4 shadow-xl">
-                        {token ? (
-                          <div className="flex gap-3">
-                             <img 
-                                src={user?.profile?.avatarUrl || user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${user?.username}`} 
-                                className="w-9 h-9 rounded-xl border border-slate-800 object-cover shrink-0" 
-                                alt="Me" 
-                             />
-                             <div className="flex-1 flex flex-col gap-3">
-                                <textarea 
-                                  placeholder="Tambah komentar publik..." 
-                                  value={commentText}
-                                  onChange={(e) => setCommentText(e.target.value)}
-                                  className="w-full bg-slate-950/50 border border-slate-800/80 rounded-xl p-3 text-xs text-white focus:border-purple-500 outline-none transition-all resize-none min-h-[80px] font-sans"
-                                />
-                                <div className="flex justify-end">
-                                  <button 
-                                    onClick={() => submitComment()}
-                                    disabled={!commentText.trim()}
-                                    className="px-6 py-2 bg-purple-600 text-white rounded-xl text-[10px] font-black uppercase tracking-[0.2em] disabled:opacity-50 shadow-lg shadow-purple-900/30 active:scale-95 transition-transform"
-                                  >
-                                    Kirim
-                                  </button>
-                                </div>
-                             </div>
-                          </div>
-                        ) : (
-                          <div className="text-center py-4">
-                             <Globe className="w-6 h-6 text-slate-700 mx-auto mb-2" />
-                             <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">Login untuk berinteraksi</p>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Comments List */}
-                    <div className="space-y-3 pb-12">
-                      {comments.length === 0 ? (
-                        <div className="text-center py-16 bg-slate-900/20 border border-dashed border-slate-800/60 rounded-[32px]">
-                          <MessageSquare className="w-10 h-10 text-slate-800 mx-auto mb-4" />
-                          <p className="text-[10px] text-slate-600 font-mono uppercase tracking-widest">Belum ada diskusi</p>
-                        </div>
-                      ) : (
-                        [...comments].reverse().map((cm) => {
-                          const commentUser = db.users.getById(cm.userId);
-                          const displayUsername = commentUser?.username || cm.username;
-                          const displayAvatar = commentUser?.profile?.avatarUrl || cm.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${displayUsername}`;
-
-                          return (
-                            <div key={cm.id} className="bg-slate-900/40 border border-slate-800/60 rounded-[24px] p-4 shadow-sm">
-                              <div className="flex items-center gap-3 mb-3">
-                                <img 
-                                  src={displayAvatar} 
-                                  className="w-8 h-8 rounded-xl border border-slate-800 object-cover" 
-                                  alt="" 
-                                  onClick={() => { setFocusedContent(null); viewProfile(cm.userId); }}
-                                />
-                                <div className="flex flex-col">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="text-xs font-bold text-slate-100 hover:text-purple-400 transition-colors" onClick={() => { setFocusedContent(null); viewProfile(cm.userId); }}>@{displayUsername}</span>
-                                    <RoleBadge role={commentUser?.profile?.activeBadge || commentUser?.role || "USER"} size="xs" />
-                                  </div>
-                                  <span className="text-[9px] text-slate-600 font-mono">{new Date(cm.createdAt).toLocaleDateString()}</span>
-                                </div>
-                              </div>
-                              <p className="text-xs text-slate-300 leading-relaxed pl-1 font-sans">{cm.content}</p>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
+                    {renderCommentsModule(true)}
                   </motion.div>
                 )}
 
@@ -2742,7 +2635,13 @@ export const ContentLightbox: React.FC = () => {
                             onClick={() => setFocusedContent({ type, item: ri })}
                             className="group relative bg-slate-900 border border-slate-800 rounded-[32px] overflow-hidden active:scale-95 transition-all cursor-pointer shadow-xl h-[220px]"
                           >
-                            <ResolvedImg src={ri.thumbnailUrl || ri.url} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-80" alt="" />
+                            <ResolvedImg
+                              src={getMediaImageCandidates(ri, ri.itemType || ri.type || type)[0]}
+                              fallbackSrcs={getMediaImageCandidates(ri, ri.itemType || ri.type || type).slice(1)}
+                              className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-80"
+                              alt={ri.title || ""}
+                              placeholderClassName="w-full h-full bg-slate-950 flex items-center justify-center text-slate-600"
+                            />
                             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent" />
                             <div className="absolute bottom-5 left-5 right-5">
                               <h4 className="text-[12px] font-black text-white truncate mb-1 font-space tracking-tight">{ri.title}</h4>
@@ -2766,6 +2665,7 @@ export const ContentLightbox: React.FC = () => {
             </div>
           </div>
           {renderMobileReportModal()}
+          {renderTagOverlay()}
         </motion.div>
       </AnimatePresence>
     );
@@ -2799,16 +2699,23 @@ export const ContentLightbox: React.FC = () => {
             {/* Left side scrollable article */}
             <div className="flex-1 overflow-y-auto p-12 pb-24 custom-scrollbar bg-slate-950/30 selection:bg-purple-500/30">
               <div className="max-w-3xl mx-auto">
-                {item.thumbnailUrl && (
-                  <div className="relative group mb-10">
-                    <img 
-                      src={item.thumbnailUrl} 
-                      className="w-full h-[400px] object-cover rounded-3xl border border-slate-800 shadow-2xl"
-                      alt="cover"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity rounded-3xl" />
-                  </div>
-                )}
+                {(() => {
+                  const blogSources = getMediaImageCandidates(item, "blog");
+                  if (blogSources.length === 0) return null;
+                  return (
+                    <div className="relative group mb-10 rounded-3xl overflow-hidden border border-slate-800 shadow-2xl bg-slate-950 min-h-[260px] flex items-center justify-center">
+                      <ResolvedImg
+                        src={blogSources[0]}
+                        fallbackSrcs={blogSources.slice(1)}
+                        showRetry
+                        className="relative z-10 w-full max-h-[460px] min-h-[260px] object-contain mx-auto bg-slate-950"
+                        alt={item.title || "Article cover"}
+                        placeholderClassName="relative z-10 w-full h-[320px] flex flex-col items-center justify-center gap-3 bg-slate-950 text-slate-400 p-6 text-center"
+                      />
+                      <div className="pointer-events-none absolute inset-0 z-20 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity rounded-3xl" />
+                    </div>
+                  );
+                })()}
                 
                 <div className="flex items-center gap-2.5 mb-6 flex-wrap">
                   <span className="text-purple-400 font-bold text-[10px] uppercase tracking-[0.3em] font-space px-3 py-1 bg-purple-400/10 rounded-full border border-purple-500/20">✦ {item.category || "Article"}</span>
@@ -2874,6 +2781,7 @@ export const ContentLightbox: React.FC = () => {
           </motion.div>
 
           {renderMobileReportModal()}
+          {renderTagOverlay()}
         </motion.div>
       </AnimatePresence>
     );
@@ -2903,7 +2811,7 @@ export const ContentLightbox: React.FC = () => {
           }`}
         >
           {/* Left Column: Media */}
-          <div className="flex-1 bg-slate-950 relative group flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-w-0 min-h-[360px] h-full bg-slate-950 relative z-10 group flex items-center justify-center overflow-hidden">
             {renderMediaElement()}
             {renderMediaOverlays(false)}
           </div>
@@ -2922,6 +2830,7 @@ export const ContentLightbox: React.FC = () => {
         </motion.div>
 
         {renderMobileReportModal()}
+        {renderTagOverlay()}
       </motion.div>
     </AnimatePresence>
   );

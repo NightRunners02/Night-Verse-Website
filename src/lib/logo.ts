@@ -1,6 +1,8 @@
 // Application Logo Validation, Optimization, and URL Safety Helper for NightVerse
 
-export const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024; // 5MB raw upload limit
+import { buildPhotoLimitExceededMessage, DEFAULT_MAX_PHOTO_SIZE_MB } from "./firestoreMedia.js";
+
+export const MAX_LOGO_SIZE_BYTES = DEFAULT_MAX_PHOTO_SIZE_MB * 1024 * 1024; // default 5MB fallback
 export const MAX_INLINE_LOGO_DATA_URI_CHARS = 350_000; // ~250KB binary -> compact for Firebase Firestore document limits
 export const ALLOWED_LOGO_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "svg"] as const;
 export type LogoExtension = typeof ALLOWED_LOGO_EXTENSIONS[number];
@@ -58,7 +60,10 @@ export function validateLogoUrl(rawUrl?: string | null): { isValid: boolean; nor
   };
 }
 
-export function validateLogoFile(file: File): { isValid: boolean; error?: string; extension?: LogoExtension } {
+export function validateLogoFile(
+  file: File,
+  adminMaxPhotoMB: number = DEFAULT_MAX_PHOTO_SIZE_MB
+): { isValid: boolean; error?: string; extension?: LogoExtension } {
   if (!file) {
     return { isValid: false, error: "Silakan pilih file logo terlebih dahulu." };
   }
@@ -67,11 +72,13 @@ export function validateLogoFile(file: File): { isValid: boolean; error?: string
     return { isValid: false, error: "File logo kosong atau tidak valid." };
   }
 
-  if (file.size > MAX_LOGO_SIZE_BYTES) {
-    const sizeInMB = (file.size / (1024 * 1024)).toFixed(2);
+  const effectiveMaxMB = Number.isFinite(adminMaxPhotoMB) && adminMaxPhotoMB > 0
+    ? adminMaxPhotoMB
+    : DEFAULT_MAX_PHOTO_SIZE_MB;
+  if (file.size > effectiveMaxMB * 1024 * 1024) {
     return {
       isValid: false,
-      error: `Ukuran file (${sizeInMB} MB) melebihi batas maksimum 5MB.`,
+      error: buildPhotoLimitExceededMessage(effectiveMaxMB),
     };
   }
 

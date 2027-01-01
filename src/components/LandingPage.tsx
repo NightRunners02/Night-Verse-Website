@@ -24,6 +24,8 @@ import {
 import { useAppState } from "../context/AppState.js";
 import { db } from "../lib/db.js";
 import { updateBrowserFavicon } from "../lib/favicon.js";
+import { getMediaImageCandidates } from "../lib/firestoreMedia.js";
+import { ResolvedImg, ResolvedVideoThumb } from "./ResolvedMedia.js";
 
 const getAspectRatioClass = (ratio?: string) => {
   switch (ratio) {
@@ -71,46 +73,58 @@ const TrendingCard: React.FC<TrendingCardProps> = ({ item, onSelect }) => {
     >
       {/* Media viewport content visual */}
       <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-950 shrink-0">
-        {item.itemType === "blog" && (
-          <img 
-            src={item.thumbnailUrl || undefined} 
-            alt={item.title} 
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-85" 
-          />
-        )}
-        {item.itemType === "photo" && (
-          <img 
-            src={item.url || undefined} 
-            alt={item.title} 
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
-          />
-        )}
-        {item.itemType === "video" && (
-          <div className="relative w-full h-full bg-slate-950">
-            {item.thumbnailUrl ? (
-              <img 
-                src={item.thumbnailUrl} 
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-85" 
-                alt={item.title} 
-              />
-            ) : item.sourceType !== "EMBED" && item.url ? (
-              <video 
-                src={item.url}
-                muted
-                playsInline
-                preload="metadata"
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-85"
-              />
-            ) : (
-              <div className="w-full h-full bg-gradient-to-br from-slate-900 via-purple-950/30 to-slate-950 flex items-center justify-center">
-                <span className="text-[10px] font-mono uppercase tracking-widest text-purple-300/60">Video Stream</span>
+        {item.itemType === "blog" && (() => {
+          const sources = getMediaImageCandidates(item, "blog");
+          return (
+            <ResolvedImg
+              src={sources[0]}
+              fallbackSrcs={sources.slice(1)}
+              alt={item.title || "Article"}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-85"
+              placeholderClassName="w-full h-full flex flex-col items-center justify-center gap-2 bg-slate-950 text-slate-500 p-3 text-center"
+            />
+          );
+        })()}
+        {item.itemType === "photo" && (() => {
+          const sources = getMediaImageCandidates(item, "photo");
+          return (
+            <ResolvedImg
+              src={sources[0]}
+              fallbackSrcs={sources.slice(1)}
+              alt={item.title || "Photo"}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+              placeholderClassName="w-full h-full flex flex-col items-center justify-center gap-2 bg-slate-950 text-slate-500 p-3 text-center"
+            />
+          );
+        })()}
+        {item.itemType === "video" && (() => {
+          const videoThumbs = getMediaImageCandidates(item, "video");
+          return (
+            <div className="relative w-full h-full bg-slate-950">
+              {videoThumbs.length > 0 ? (
+                <ResolvedImg
+                  src={videoThumbs[0]}
+                  fallbackSrcs={videoThumbs.slice(1)}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-85"
+                  alt={item.title || "Video"}
+                  placeholderClassName="w-full h-full flex flex-col items-center justify-center gap-2 bg-slate-950 text-slate-500 p-3 text-center"
+                />
+              ) : item.sourceType !== "EMBED" && item.url ? (
+                <ResolvedVideoThumb
+                  src={item.url}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-85"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-slate-900 via-purple-950/30 to-slate-950 flex items-center justify-center">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-purple-300/60">Video Stream</span>
+                </div>
+              )}
+              <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                <span className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-purple-650 text-white flex items-center justify-center font-mono shadow-md group-hover:scale-110 transition-all duration-300 text-[10px] md:text-xs">▶</span>
               </div>
-            )}
-            <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-              <span className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-purple-650 text-white flex items-center justify-center font-mono shadow-md group-hover:scale-110 transition-all duration-300 text-[10px] md:text-xs">▶</span>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Segment indicator stamp badges */}
         <span className={`absolute top-2.5 left-2.5 text-[8px] md:text-[9px] font-black tracking-widest font-mono py-0.5 px-2 rounded uppercase select-none shadow-md z-10 ${
